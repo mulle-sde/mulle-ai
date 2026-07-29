@@ -27,7 +27,7 @@ feature: add buffered output and pattern matching to mulle-project-all
 
 feature: add AI-assisted commit message generation
 
-* new mulle-project-ai tool for AI-powered project management tasks
+* new mulle-ai tool for AI-powered project management tasks
 * AI-assisted commit message generation following project conventions
 * ignore list support in sourcetree-doctor to exclude problematic nodes
 * version diff capability to determine semantic version changes
@@ -48,7 +48,7 @@ feature: add AI-assisted commit message generation
 
 feature: add AI-assisted commit message generation
 
-* new mulle-project-ai tool for AI-powered project management tasks
+* new mulle-ai tool for AI-powered project management tasks
 * AI-assisted commit message generation following project conventions
 * ignore list support in sourcetree-doctor to exclude problematic nodes
 * version diff capability to determine semantic version changes

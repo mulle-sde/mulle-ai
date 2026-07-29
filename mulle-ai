@@ -1,0 +1,1668 @@
+#! /usr/bin/env mulle-bash
+#! MULLE_BASHFUNCTIONS_VERSION=6.6.3
+# shellcheck shell=bash
+#
+#
+#  completion-sources-for-ai.sh
+#
+#  Copyright (c) 2025 mulle-kybernetik-tv
+#  All rights reserved.
+#
+#
+#  Redistribution and use in source and binary forms, with or without
+#  modification, are permitted provided that the following conditions are met:
+#
+#  Redistributions of source code must retain the above copyright notice, this
+#  list of conditions and the following disclaimer.
+#
+#  Redistributions in binary form must reproduce the above copyright notice,
+#  this list of conditions and the following disclaimer in the documentation
+#  and/or other materials provided with the distribution.
+#
+#  Neither the name of <ORGANIZATION> nor the names of its contributors
+#  may be used to endorse or promote products derived from this software
+#  without specific prior written permission.
+#
+#  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+#  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+#  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+#  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+#  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+#  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+#  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+#  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+#  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+#  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+#  POSSIBILITY OF SUCH DAMAGE.
+#
+
+[ "${TRACE}" = 'YES' -o "${MULLE_AI_TRACE}" = 'YES' ] && set -x  && : "$0" "$@"
+
+### >> START OF mulle-boot.sh >>
+### << END OF mulle-boot.sh <<
+
+#
+# Versioning of this script
+#
+MULLE_EXECUTABLE_VERSION="0.0.1"
+
+AI_PROVIDER_DEFAULT='openrouter'
+OPENROUTER_MODEL_DEFAULT='x-ai/grok-code-fast-1'
+OLLAMA_MODEL_DEFAULT='gemma3:4b'
+OLLAMA_URL_DEFAULT='http://localhost:11434'
+
+### >> START OF mulle-bashfunctions-embed.sh >>
+### << END OF mulle-bashfunctions-embed.sh <<
+
+print_flags()
+{
+   echo "   -f    : force operation"
+
+   options_technical_flags_usage   " : "
+}
+
+
+usage()
+{
+   [ $# -ne 0 ] && log_error "$*"
+
+   cat <<EOF >&2
+Usage:
+   ${MULLE_USAGE_NAME} [flags] <script> [<outfile>]
+
+   Send a prompt to OpenRouter or a local Ollama model, using script source to
+   construct prompts for completion.
+
+Flags:
+EOF
+   print_flags | LC_ALL=C sort >&2
+
+   cat <<EOF >&2
+
+Environment:
+   AI_PROVIDER             : AI backend to use (openrouter|local)
+                              (default: openrouter)
+   OPENROUTER_KEY          : OpenRouter API key (required for openrouter)
+   OPENROUTER_MODEL        : OpenRouter model to use
+                              (default: x-ai/grok-code-fast-1)
+   OLLAMA_MODEL            : local Ollama model to use
+                              (default: gemma3:4b)
+   OLLAMA_URL              : local Ollama API base URL
+                              (default: http://localhost:11434)
+
+EOF
+   exit 1
+}
+
+
+print_flags()
+{
+   cat <<EOF
+   -a --attach <arg>               : attach a text or image file (repeatable)
+   -f --force                      : force operation
+   -h --help                       : show usage
+   -o --output <arg>               : specify output file
+   --allow-empty                   : an empty response is OK
+   --local                         : use local Ollama API
+   --no-src                        : omit script source files
+   --ollama-model <arg>            : set local Ollama model
+   --ollama-url <arg>              : set local Ollama API base URL
+   --openrouter                    : use OpenRouter API
+   --openrouter-key <arg>          : set OpenRouter API key
+   --openrouter-model <arg>        : set OpenRouter AI model
+   --provider <arg>                : set AI provider (openrouter|local)
+   --prompt <arg>                  : set prompt file name
+   --prompt-aux <arg>              : set auxiliary prompt file
+   --prompt-dir <arg>              : set prompt directory/plugin
+   --prompt-intro <arg>            : set intro prompt file
+   --prompt-intro-aux <arg>        : set auxiliary intro prompt file
+   --prompt-output-extension <arg> : set output file extension
+   --prompt-output-suffix <arg>    : set output file suffix
+   --reference-attach              : reference text attachments without inlining bodies
+   --search-path <arg>             : set search path for prompt files
+    --script <arg>                  : set script file name
+    --type <arg>                    : set prompt type/plugin
+    --version                       : show version
+EOF
+
+   options_technical_flags_usage \
+                "                         : "
+}
+
+
+r_input_limit()
+{
+   log_entry "r_input_limit" "$@"
+
+   local model="$1"
+
+   case "${model}" in
+      'x-ai/grok-code-fast-1')
+         RVAL=$((256000))
+      ;;
+
+      'x-ai/grok-4')
+         RVAL=$((256000))
+      ;;
+
+      'openai/gpt-5')
+         RVAL=$((400000))
+      ;;
+
+       'anthropic/claude-sonnet-4')
+          RVAL=$((1000000))
+       ;;
+
+       gemma3:*|gemma:*)
+          RVAL=$((128000))
+       ;;
+    esac
+
+   RVAL=$((RVAL * 4))
+}
+
+
+emit_prompt_file()
+{
+   log_entry "emit_prompt_file" "$@"
+
+   local prompt="$1"
+   local search_path="$2"
+   local prompt_dir="$3"
+   local optional="$4"
+
+   local dir 
+   local filename 
+
+   if is_absolutepath "${prompt}"
+   then
+      if [ -r "${filename}" ]
+      then
+         rexekutor cat "${filename}"
+         return $?
+      fi
+      return 1
+   fi
+
+   .foreachpath dir in ${search_path}
+   .do
+      r_filepath_concat "${dir}" "${prompt_dir}" "${prompt}"
+      filename="${RVAL}"
+      log_fluff "Checking \"${filename}\"..."
+
+      if [ -r "${filename}" ]
+      then 
+         rexekutor cat "${filename}"
+         return $?
+      fi
+   .done
+   
+   if [ -z "${optional}" ]
+   then
+      fail "\"${prompt}\" not found in prompt directory \"${prompt_dir}\" of \"${search_path}\" (or not readable)"
+   fi
+}
+
+
+dump_main()
+{
+   log_entry "dump_main" "$@"
+
+   local script="$1"
+   local minifier="${2:-cat}"
+   local label="${3:-MAIN_SCRIPT}"
+
+   [ ! -r "${script}" ] && fail "${script} not found (or not executable)"
+
+   log_verbose "Found \"${script}\"..."
+
+   local text
+
+   text="`cat "${script}" | "${minifier}" `"
+
+   case "${label}" in
+      'USER_REQUEST')
+         cat <<EOF
+===
+**RESPONSE_RULES**:
+---
+The USER_REQUEST section is the primary task.
+If supporting files or attachments are present, treat them as background context only.
+Do not summarize, review, or explain supporting files unless the USER_REQUEST explicitly asks for that.
+EOF
+      ;;
+   esac
+
+   cat <<EOF
+===
+**${label}**:
+---
+${text}
+EOF
+}
+
+
+dump_src()
+{
+   log_entry "dump_src" "$@"
+
+   local script_src="$1"
+   local minifier="${2:-cat}"
+
+   shell_enable_nullglob
+
+   local filename
+   local text
+
+   for filename in ${script_src}/*.sh
+   do
+      log_verbose "Found \"${filename}\"..."
+
+      text="`cat "${filename}" | "${minifier}" `"
+   cat <<EOF
+===
+**${filename}**:
+--- 
+${text}
+EOF
+   done
+
+   shell_disable_nullglob
+}
+
+
+r_attachment_mime_type()
+{
+   log_entry "r_attachment_mime_type" "$@"
+
+   local filename="$1"
+
+   [ ! -e "${filename}" ] && fail "Attachment \"${filename}\" not found"
+   [ -d "${filename}" ] && fail "Attachment \"${filename}\" is a directory"
+   [ ! -r "${filename}" ] && fail "Attachment \"${filename}\" is not readable"
+
+   RVAL="`file --mime-type -b -- "${filename}" 2> /dev/null`"
+   [ -z "${RVAL}" ] && fail "Could not determine MIME type for attachment \"${filename}\""
+}
+
+
+r_attachment_kind()
+{
+   log_entry "r_attachment_kind" "$@"
+
+   local filename="$1"
+
+   r_attachment_mime_type "${filename}"
+   ATTACHMENT_MIME_TYPE="${RVAL}"
+
+   case "${ATTACHMENT_MIME_TYPE}" in
+      image/*)
+         RVAL='image'
+         return
+      ;;
+   esac
+
+   if [ ! -s "${filename}" ] || LC_ALL=C grep -Iq . "${filename}" 2> /dev/null
+   then
+      RVAL='text'
+      return
+   fi
+
+   RVAL='binary'
+}
+
+
+dump_attachments()
+{
+   log_entry "dump_attachments" "$@"
+
+   local attachments="$1"
+   local minifier="${2:-cat}"
+   local reference_attach="${3}"
+
+   [ -z "${attachments}" ] && return 0
+
+   local filename
+   local text
+   local mime_type
+   local size
+   local first_line
+
+   cat <<EOF
+===
+**SUPPLEMENTAL_CONTEXT**:
+---
+Attachments are supplemental context only.
+Use them only when they help answer the primary task.
+Do not summarize or review attachments unless explicitly asked.
+EOF
+
+   .foreachline filename in ${attachments}
+   .do
+      [ -z "${filename}" ] && continue
+
+      r_attachment_kind "${filename}"
+      mime_type="${ATTACHMENT_MIME_TYPE}"
+
+      case "${RVAL}" in
+         text)
+            log_verbose "Attaching text file \"${filename}\"..."
+
+            size="`file_size_in_bytes "${filename}"`"
+            if [ "${reference_attach}" = 'YES' ]
+            then
+               first_line="`head -1 "${filename}" | head -c 200`"
+                cat <<EOF
+===
+**ATTACHMENT ${filename}**:
+---
+Text attachment available as referenced data only.
+Filename: ${filename}
+MIME type: ${mime_type}
+Size: ${size} bytes
+First line preview: ${first_line}
+Body is not inlined into the prompt unless attachment body inclusion is requested.
+EOF
+            else
+               text="`cat "${filename}" | "${minifier}" `"
+               cat <<EOF
+===
+**ATTACHMENT ${filename}**:
+---
+${text}
+EOF
+            fi
+         ;;
+
+         image)
+            log_verbose "Attaching image \"${filename}\"..."
+
+            cat <<EOF
+===
+**IMAGE_ATTACHMENT ${filename}**:
+---
+Image attachment of type ${mime_type} is included separately with this request.
+EOF
+         ;;
+
+         *)
+            fail "Attachment \"${filename}\" has unsupported MIME type \"${mime_type}\". Only text and image files are supported"
+         ;;
+      esac
+   .done
+}
+
+
+dump_request_reminder()
+{
+   log_entry "dump_request_reminder" "$@"
+
+   local script="$1"
+   local minifier="${2:-cat}"
+   local label="${3:-USER_REQUEST}"
+
+   [ ! -r "${script}" ] && fail "${script} not found (or not executable)"
+
+   local text
+
+   text="`cat "${script}" | "${minifier}" `"
+
+   cat <<EOF
+===
+**FINAL_INSTRUCTION**:
+---
+Answer the ${label} now.
+Use attachments only as supporting context.
+Do not describe, review, or summarize attachments unless the ${label} explicitly asks for that.
+
+===
+**${label}_REPEAT**:
+---
+${text}
+EOF
+}
+
+
+r_reference_attachment_catalog()
+{
+   log_entry "r_reference_attachment_catalog" "$@"
+
+   local attachments="$1"
+
+   local filename
+   local lines
+   local size
+   local first_line
+   local catalog
+
+   .foreachline filename in ${attachments}
+   .do
+      [ -z "${filename}" ] && continue
+
+      r_attachment_kind "${filename}"
+      [ "${RVAL}" != 'text' ] && continue
+
+      size="`file_size_in_bytes "${filename}"`"
+      lines="`wc -l < "${filename}" | tr -d '[:space:]'`"
+      first_line="`head -1 "${filename}" | head -c 120`"
+
+      catalog="${catalog}
+- ${filename} (${lines} lines, ${size} bytes, first line: ${first_line})"
+   .done
+
+   RVAL="${catalog#${catalog%%[!$'\n']*}}"
+}
+
+
+r_reference_attachment_chunk()
+{
+   log_entry "r_reference_attachment_chunk" "$@"
+
+   local attachments="$1"
+   local request="$2"
+
+   local attachment_name="${request}"
+   local range
+   local start
+   local end
+
+   case "${request}" in
+      *:[0-9]*-[0-9]*)
+         attachment_name="${request%:*}"
+         range="${request##*:}"
+      ;;
+
+      *:[0-9]*)
+         attachment_name="${request%:*}"
+         start="${request##*:}"
+         end="${start}"
+      ;;
+   esac
+
+   local filename
+   local found
+
+   .foreachline filename in ${attachments}
+   .do
+      [ -z "${filename}" ] && continue
+      [ "${filename}" = "${attachment_name}" ] || continue
+
+      r_attachment_kind "${filename}"
+      if [ "${RVAL}" != 'text' ]
+      then
+         log_verbose "\"${attachment_name}\" is not a text attachment"
+         return 1
+      fi
+
+      found='YES'
+      break
+   .done
+
+   if [ "${found}" != 'YES' ]
+   then
+      log_verbose "Unknown text attachment request \"${request}\""
+      return 1
+   fi
+
+   if [ -z "${range}" -a -z "${start}" ]
+   then
+      start=1
+      end=120
+   elif [ ! -z "${range}" ]
+   then
+      start="${range%%-*}"
+      end="${range##*-}"
+   fi
+
+   if ! [ "${start}" -ge 0 ] 2> /dev/null
+   then
+      log_verbose "Invalid chunk start in request \"${request}\""
+      return 1
+   fi
+
+   if ! [ "${end}" -ge "${start}" ] 2> /dev/null
+   then
+      log_verbose "Invalid chunk end in request \"${request}\""
+      return 1
+   fi
+
+   if [ "${start}" -eq 0 ]
+   then
+      start=1
+   fi
+
+   local total_lines
+
+   total_lines="`wc -l < "${attachment_name}" | tr -d '[:space:]'`"
+   [ -z "${total_lines}" ] && total_lines=0
+
+   if [ "${end}" -gt "${total_lines}" ]
+   then
+      end="${total_lines}"
+   fi
+
+   if [ "${start}" -gt "${total_lines}" ]
+   then
+      log_verbose "Requested chunk \"${request}\" starts after end of file"
+      return 1
+   fi
+
+   if [ $(( end - start + 1 )) -gt 120 ]
+   then
+      end=$(( start + 119 ))
+      if [ "${end}" -gt "${total_lines}" ]
+      then
+         end="${total_lines}"
+      fi
+   fi
+
+   local chunk
+
+   chunk="`nl -ba "${attachment_name}" | sed -n "${start},${end}p"`"
+
+   RVAL="===
+**ATTACHMENT_CHUNK ${attachment_name}:${start}-${end}**:
+---
+${chunk}"
+}
+
+
+r_parse_retrieval_response()
+{
+   log_entry "r_parse_retrieval_response" "$@"
+
+   local response="$1"
+   local line
+   local stripped
+   local mode
+   local notes
+   local payload
+
+   RETRIEVAL_NOTES=''
+   RETRIEVAL_ACTION=''
+   mode=''
+
+   while IFS= read -r line || [ ! -z "${line}" ]
+   do
+      stripped="`printf "%s\n" "${line}" | sed 's/^[[:space:]]*//'`"
+
+      case "${stripped}" in
+         NOTES:*)
+            mode='notes'
+            line="${stripped#NOTES:}"
+            if [ ! -z "${line}" ]
+            then
+               notes="${notes}
+${line}"
+            fi
+         ;;
+
+         REQUEST:*)
+            if [ -z "${RETRIEVAL_ACTION}" ]
+            then
+               RETRIEVAL_ACTION='REQUEST'
+               payload="${stripped#REQUEST:}"
+               mode='done'
+            fi
+         ;;
+
+         FINAL:*)
+            if [ -z "${RETRIEVAL_ACTION}" ]
+            then
+               RETRIEVAL_ACTION='FINAL'
+               payload="${stripped#FINAL:}"
+               mode='final'
+            fi
+         ;;
+
+         *)
+            case "${mode}" in
+               'notes')
+                  notes="${notes}
+${line}"
+               ;;
+
+               'final')
+                  payload="${payload}
+${line}"
+               ;;
+            esac
+         ;;
+      esac
+   done <<< "${response}"
+
+   notes="`printf "%s\n" "${notes}" | sed '/./,$!d' | sed ':a;/^[[:space:]]*$/{$d;N;ba;}'`"
+   payload="`printf "%s\n" "${payload}" | sed '/./,$!d' | sed ':a;/^[[:space:]]*$/{$d;N;ba;}'`"
+
+   RETRIEVAL_NOTES="${notes}"
+
+   case "${RETRIEVAL_ACTION}" in
+      'REQUEST')
+         RVAL="`printf "%s\n" "${payload}" | sed '1q' | sed 's/^ *//;s/ *$//'`"
+      ;;
+
+      'FINAL')
+         RVAL="${payload}"
+      ;;
+
+      *)
+         RETRIEVAL_ACTION='FINAL'
+         RVAL="${response}"
+      ;;
+   esac
+}
+
+
+r_retrieval_notes()
+{
+   log_entry "r_retrieval_notes" "$@"
+
+   local notes="$1"
+
+   [ -z "${notes}" ] && return 1
+
+   RVAL="`printf "%s" "${notes}" | head -c 4000`"
+}
+
+
+call_ai()
+{
+   log_entry "call_ai" "$@"
+
+   local provider="$1"
+   local attachments="$2"
+   shift 2
+   local prompt="$*"
+
+   case "${provider}" in
+      'openrouter')
+         call_openrouter "${OPENROUTER_MODEL}" \
+                         "${attachments}" \
+                         "${prompt}"
+      ;;
+
+      'local')
+         call_ollama "${OLLAMA_URL}" \
+                     "${OLLAMA_MODEL}" \
+                     "${attachments}" \
+                     "${prompt}"
+      ;;
+
+      *)
+         fail "Unsupported AI provider \"${provider}\""
+      ;;
+   esac
+}
+
+
+r_retrieval_response()
+{
+   log_entry "r_retrieval_response" "$@"
+
+   local provider="$1"
+   local attachments="$2"
+   local base_prompt="$3"
+
+   local catalog
+
+   r_reference_attachment_catalog "${attachments}"
+   catalog="${RVAL}"
+   [ -z "${catalog}" ] && fail "No text attachments available for retrieval"
+
+   local history
+   local notes
+   local loop
+   local response
+   local request
+   local chunk
+   local error
+   local prompt
+
+   loop=0
+   while [ ${loop} -lt 5 ]
+   do
+      prompt="${base_prompt}
+
+===
+**REFERENCE_ATTACHMENT_PROTOCOL**:
+---
+Text attachments are available for on-demand retrieval.
+Available text attachments:
+${catalog}
+
+Reply using this protocol:
+REQUEST: <attachment>
+REQUEST: <attachment>:<start_line>-<end_line>
+FINAL: <answer>
+
+Rules:
+- Use the exact attachment name from the list.
+- If no range is given, you will receive the first chunk.
+- Ranges are 1-based line numbers from the catalog, never byte offsets.
+- If the answer depends on attachment body text you have not seen yet, do not guess: use REQUEST.
+- Do not treat filename or first-line preview as sufficient evidence when the task asks about file contents.
+- Request at most one chunk at a time.
+- The first non-empty line of your reply must be NOTES:, REQUEST:, or FINAL:.
+- You may optionally include a NOTES: block before REQUEST or FINAL.
+- If you emit NOTES:, keep it short, cumulative, and grounded in retrieved evidence.
+- If you emit NOTES:, follow it with REQUEST or FINAL in the same reply.
+- Treat NOTES: as a replacement for the current scratchpad, not an append-only log.
+- FINAL must answer the original user request directly and preserve any requested output format.
+- FINAL must not be a status update about retrieval progress.
+- Do not add commentary outside NOTES, REQUEST, or FINAL.
+"
+
+      if [ ! -z "${notes}" ]
+      then
+         prompt="${prompt}
+===
+**CURRENT_NOTES**:
+---
+${notes}
+"
+      fi
+
+      if [ ! -z "${history}" ]
+      then
+         prompt="${prompt}
+===
+**RETRIEVAL_HISTORY**:
+---
+${history}
+"
+      fi
+
+      response="`call_ai "${provider}" "${attachments}" "${prompt}"`" || return 1
+
+      r_parse_retrieval_response "${response}"
+      if [ ! -z "${RETRIEVAL_NOTES}" ]
+      then
+         r_retrieval_notes "${RETRIEVAL_NOTES}"
+         notes="${RVAL}"
+      fi
+
+      case "${RETRIEVAL_ACTION}" in
+         'FINAL')
+            return 0
+         ;;
+
+         'REQUEST')
+            request="${RVAL}"
+            if r_reference_attachment_chunk "${attachments}" "${request}"
+            then
+               chunk="${RVAL}"
+               history="${history}
+REQUEST: ${request}
+${chunk}
+"
+            else
+               error="Invalid request \"${request}\". Use exactly one attachment name from the catalog, optionally followed by :<start_line>-<end_line> or :<line>."
+               history="${history}
+MODEL_REQUEST_ERROR:
+${error}
+"
+            fi
+         ;;
+      esac
+
+      loop=$((loop + 1))
+   done
+
+    prompt="${base_prompt}
+
+===
+**REFERENCE_ATTACHMENT_PROTOCOL**:
+---
+You have reached the maximum number of retrieval rounds.
+Give the best final answer now using the retrieved chunks.
+Reply with:
+FINAL: <answer>
+
+Rules:
+- Answer the original user request directly.
+- Preserve any requested output format exactly.
+- Do not return notes or retrieval status now.
+"
+
+   if [ ! -z "${notes}" ]
+   then
+      prompt="${prompt}
+===
+**CURRENT_NOTES**:
+---
+${notes}
+"
+   fi
+
+   prompt="${prompt}
+===
+**RETRIEVAL_HISTORY**:
+---
+${history}
+"
+
+   response="`call_ai "${provider}" "${attachments}" "${prompt}"`" || return 1
+   r_parse_retrieval_response "${response}"
+   return 0
+}
+
+
+emit_prompt()
+{
+   log_entry "emit_prompt" "$@"
+ 
+   local minifier="$1"
+   shift
+
+   [ $# -eq 12 ] || fail "API fail"
+
+   local prompt_intro="$1"
+   local prompt_intro_aux="$2"
+   local prompt="$3"
+   local prompt_aux="$4"
+   local prompt_dir="$5"
+   local prompt_optional="$6"
+   local script="$7"
+   local script_src="$8"
+   local search_path="$9"
+   local attachments="${10}"
+   local input_label="${11}"
+   local inline_attach="${12}"
+
+   emit_prompt_file "${prompt_intro}"     "${search_path}" "${prompt_dir}" optional
+   emit_prompt_file "${prompt_intro_aux}" "${search_path}" "${prompt_dir}" optional
+   emit_prompt_file "${prompt}"           "${search_path}" "${prompt_dir}" ${prompt_optional}
+   emit_prompt_file "${prompt_aux}"       "${search_path}" "${prompt_dir}" optional
+
+   dump_main "${script}" "${minifier}" "${input_label}"
+   if [ ! -z "${script_src}" ]
+   then
+      dump_src "${script_src}" "${minifier}"
+   fi
+   dump_attachments "${attachments}" "${minifier}" "${inline_attach}"
+   if [ ! -z "${attachments}" -a "${input_label}" = 'USER_REQUEST' ]
+   then
+      dump_request_reminder "${script}" "${minifier}" "${input_label}"
+   fi
+}
+
+
+r_prompt()
+{
+   log_entry "r_prompt" "$@"
+
+   local input_limit="$1"
+   shift
+
+   local text
+
+   text="$(emit_prompt "" "$@")"
+
+   local prompt_size
+   local minified_size
+
+   prompt_size=${#text}
+   if [ ${prompt_size} -ge ${input_limit} ]
+   then
+      if [ "$(type -t prompt_minify)" = "function" ]
+      then
+         log_verbose "Minifying prompt"
+         text="$(emit_prompt "prompt_minify" "$@")"
+         minified_size=${#text}
+
+         if [ ${minified_size} -gt ${prompt_size} ]
+         then
+            fail "minifier exploded prompt instead"
+         fi
+
+          log_verbose "Minified prompt \"${filename}\"..."
+
+         if [ ${minified_size} -ge ${input_limit} ]
+         then
+            fail "Minified prompt exceeds input limit ${input_limit}: (${minified_size} bytes, minified from ${prompt_size} bytes)"
+         fi
+      else
+         fail "Prompt exceeds input limit ${input_limit}: (${minified_size} bytes), no prompt minifier available"
+      fi
+   fi
+
+   log_debug "Prompt has ${#text} bytes"
+   RVAL="${text}"
+}
+
+
+
+r_file_excerpt()
+{
+   log_entry "r_file_excerpt" "$@"
+
+   local filename="$1"
+
+   RVAL="$(head -10 "${filename}" | head -c 400
+   echo
+   echo "..."
+   tail -8 "${filename}" | tail -c 300)"
+}
+
+
+r_encoded_image_attachments_json()
+{
+   log_entry "r_encoded_image_attachments_json" "$@"
+
+   local provider="$1"
+   local attachments="$2"
+
+   local jsonfile
+
+   r_make_tmp_file "attachments" "json"
+   jsonfile="${RVAL}"
+   redirect_exekutor "${jsonfile}" printf "%s\n" "[]"
+
+   [ -z "${attachments}" ] && RVAL="${jsonfile}" && return
+
+   local filename
+   local mime_type
+   local encoded
+   local nextfile
+
+   .foreachline filename in ${attachments}
+   .do
+      [ -z "${filename}" ] && continue
+
+      r_attachment_kind "${filename}"
+      [ "${RVAL}" != 'image' ] && continue
+
+      mime_type="${ATTACHMENT_MIME_TYPE}"
+
+      r_make_tmp_file "attachment" "b64"
+      encoded="${RVAL}"
+      redirect_exekutor "${encoded}" sh -c 'base64 < "$1" | tr -d "\n"' -- "${filename}" || fail "Could not base64-encode \"${filename}\""
+
+      r_make_tmp_file "attachments-next" "json"
+      nextfile="${RVAL}"
+
+      case "${provider}" in
+         openrouter)
+            redirect_exekutor "${nextfile}" jq -nc \
+                                          --slurpfile images "${jsonfile}" \
+                                          --arg mime "${mime_type}" \
+                                          --rawfile b64 "${encoded}" \
+                                          '$images[0] + [{type:"image_url", image_url:{url:("data:" + $mime + ";base64," + $b64)}}]' || fail "Could not build image attachment payload"
+         ;;
+
+         local)
+            redirect_exekutor "${nextfile}" jq -nc \
+                                          --slurpfile images "${jsonfile}" \
+                                          --rawfile b64 "${encoded}" \
+                                          '$images[0] + [$b64]' || fail "Could not build image attachment payload"
+         ;;
+
+         *)
+            fail "Unknown attachment provider \"${provider}\""
+         ;;
+      esac
+
+      exekutor mv "${nextfile}" "${jsonfile}" || fail "Could not update attachment payload"
+      remove_file_if_present "${encoded}"
+   .done
+
+   RVAL="${jsonfile}"
+}
+
+
+call_openrouter()
+{
+   log_entry "call_openrouter" "$@"
+
+   local openrouter_model="$1"
+   local attachments="$2"
+   shift 2
+   local prompt="$*"
+
+   if [ -z "${OPENROUTER_KEY}" ]
+   then
+      OPENROUTER_KEY="$(rexekutor grep -v '^#' ~/.mulle/etc/openrouter-key.txt 2> /dev/null)"
+      if [ -z "${OPENROUTER_KEY}" ]
+      then
+         OPENROUTER_KEY="$(rexekutor grep -v '^#' ~/.openrouter-key.txt 2> /dev/null)"
+      fi
+      if [ -z "${OPENROUTER_KEY}" ]
+      then
+         fail "Need OPENROUTER_KEY to be set"
+      fi
+   fi
+
+   local json
+   local images_json
+
+   r_make_tmp_file "payload" "json"
+   json="${RVAL}"
+
+   r_encoded_image_attachments_json "openrouter" "${attachments}"
+   images_json="${RVAL}"
+
+   local rc
+
+   (
+      # Generate the JSON payload and write it to a temporary file
+      # allows this temporarily
+      MULLE_FLAG_EXEKUTOR_DRY_RUN=NO  \
+         redirect_exekutor "${json}" jq -nc \
+                                      --arg m "${openrouter_model}" \
+                                      --rawfile p <( printf "%s" "${prompt}" ) \
+                                      --slurpfile images "${images_json}" \
+                                      '{model:$m, messages:[{role:"user", content:([ {type:"text", text:$p} ] + $images[0])}]}' || fail "Could not JSONify prompt"
+
+      local excerpt
+
+      r_file_excerpt "${json}"
+      excerpt="${RVAL}"
+      log_setting "JSON: ${excerpt}"
+      log_setting "JSON: `file_size_in_bytes "${json}"` bytes"
+
+      #
+      # can't executor this, because of KEY
+      #
+      if [ "${MULLE_FLAG_LOG_EXEKUTOR:-}" = 'YES' ]
+      then
+         _exekutor_trace "exekutor_print" curl -s https://openrouter.ai/api/v1/chat/completions \
+                                               -H "Authorization: Bearer <redacted>" \
+                                               -H "Content-Type: application/json" \
+                                               --data-binary @"${json}"
+      fi
+
+      if [ "${MULLE_FLAG_EXEKUTOR_DRY_RUN:-}" != 'YES' ]
+      then
+         local response
+
+         response="$(curl -s https://openrouter.ai/api/v1/chat/completions \
+                          -H "Authorization: Bearer ${OPENROUTER_KEY}" \
+                          -H "Content-Type: application/json" \
+                          --data-binary @"${json}")"
+         MULLE_EXEKUTOR_RVAL=$?
+
+
+         [ "${MULLE_EXEKUTOR_RVAL}" = "${MULLE_EXEKUTOR_STRACKTRACE_RVAL:-127}" ] && stacktrace
+         if [ "${MULLE_EXEKUTOR_RVAL}" -ne 0 ]
+         then
+            return 1
+         fi
+
+         local result
+
+         result="$(rexekutor jq -r '.choices[0].message.content' <<< "${response}")"
+         if [ "${result}" = 'null' ]
+         then
+            log_error "OpenRouter Error: $(jq 'del(.choices[0].message.content)' <<< "${response}")"
+            return 1
+         fi
+
+         if [ -z "${result}"  ]
+         then
+            log_error "Warning: ${openrouter_model} returned empty string: "${response}")"
+            return 1
+         fi
+
+         printf "%s\n" "${result}"
+      fi
+   )
+   rc=$?
+
+   if [ "${OPTION_KEEP_JSON}" != 'YES' ]
+   then
+      remove_file_if_present "${json}"
+      remove_file_if_present "${images_json}"
+   fi
+
+   return $rc
+}
+
+
+call_ollama()
+{
+   log_entry "call_ollama" "$@"
+
+   local ollama_url="$1"
+   local ollama_model="$2"
+   local attachments="$3"
+   shift 3
+   local prompt="$*"
+
+   [ -z "${ollama_url}" ] && ollama_url="${OLLAMA_URL_DEFAULT}"
+
+   local json
+   local images_json
+
+   r_make_tmp_file "payload" "json"
+   json="${RVAL}"
+
+   r_encoded_image_attachments_json "local" "${attachments}"
+   images_json="${RVAL}"
+
+   local rc
+
+   (
+      MULLE_FLAG_EXEKUTOR_DRY_RUN=NO \
+         redirect_exekutor "${json}" jq -nc \
+                                      --arg m "${ollama_model}" \
+                                      --rawfile p <( printf "%s" "${prompt}" ) \
+                                      --slurpfile images "${images_json}" \
+                                      '({model:$m, prompt:$p, stream:false} + (if ($images[0] | length) > 0 then {images:$images[0]} else {} end))' || fail "Could not JSONify prompt"
+
+      local excerpt
+
+      r_file_excerpt "${json}"
+      excerpt="${RVAL}"
+      log_setting "JSON: ${excerpt}"
+      log_setting "JSON: `file_size_in_bytes "${json}"` bytes"
+
+      if [ "${MULLE_FLAG_LOG_EXEKUTOR:-}" = 'YES' ]
+      then
+         _exekutor_trace "exekutor_print" curl -s "${ollama_url}/api/generate" \
+                                               -H "Content-Type: application/json" \
+                                               --data-binary @"${json}"
+      fi
+
+      if [ "${MULLE_FLAG_EXEKUTOR_DRY_RUN:-}" != 'YES' ]
+      then
+         local response
+
+         response="$(curl -sS "${ollama_url}/api/generate" \
+                           -H "Content-Type: application/json" \
+                           --data-binary @"${json}")"
+         MULLE_EXEKUTOR_RVAL=$?
+
+         [ "${MULLE_EXEKUTOR_RVAL}" = "${MULLE_EXEKUTOR_STRACKTRACE_RVAL:-127}" ] && stacktrace
+         if [ "${MULLE_EXEKUTOR_RVAL}" -ne 0 ]
+         then
+            return 1
+         fi
+
+         local error
+
+         error="$(rexekutor jq -r '.error // empty' <<< "${response}")"
+         if [ ! -z "${error}" ]
+         then
+            log_error "Ollama Error: ${error}"
+            return 1
+         fi
+
+         local result
+
+         result="$(rexekutor jq -r '.response' <<< "${response}")"
+         if [ "${result}" = 'null' ]
+         then
+            log_error "Ollama Error: $(jq 'del(.response)' <<< "${response}")"
+            return 1
+         fi
+
+         if [ -z "${result}"  ]
+         then
+            log_error "Warning: ${ollama_model} returned empty string: "${response}")"
+            return 1
+         fi
+
+         printf "%s\n" "${result}"
+      fi
+   )
+   rc=$?
+
+   if [ "${OPTION_KEEP_JSON}" != 'YES' ]
+   then
+      remove_file_if_present "${json}"
+      remove_file_if_present "${images_json}"
+   fi
+
+   return $rc
+}
+
+
+main()
+{
+   local OPTION_IF_MISSING
+   local OPTION_EMPTY_OK
+
+   local script
+   local script_src='src'
+   local prompt_intro="prompt-intro.txt"
+   local prompt_intro_aux="prompt-intro-aux.txt"
+   local prompt="prompt.txt"
+   local prompt_aux="prompt-aux.txt"
+   local prompt_output_suffix="DEFAULT"
+   local prompt_output_extension=".txt"
+   local prompt_type
+   local search_path="."
+   local output='DEFAULT'
+   local attachments
+   local ai_provider="${AI_PROVIDER:-${AI_PROVIDER_DEFAULT}}"
+   local ai_model
+   local ai_label
+   local input_label='MAIN_SCRIPT'
+   local OPTION_REFERENCE_ATTACH
+
+   local executablepath 
+   local executabledir
+
+   r_simplified_absolutepath "${MULLE_EXECUTABLE}"
+   executablepath="${RVAL}"
+
+   r_dirname "${executablepath}"
+   executabledir="${RVAL}"
+
+   r_colon_concat "${search_path}" "${executabledir}"
+   search_path="${RVAL}"
+
+   local executablename
+
+   r_basename "${executablepath}"
+   executablename="${RVAL}"
+
+   r_dirname "${executablepath}"
+   r_dirname "${RVAL}"
+   r_filepath_concat "${RVAL}" 'share'
+   r_filepath_concat "${RVAL}" "${executablename}"
+   r_colon_concat "${search_path}" "${RVAL}"
+   search_path="${RVAL}"
+
+   while [ $# -ne 0 ]
+   do
+      if options_technical_flags "$1"
+      then
+         shift
+         continue
+      fi
+
+      case "$1" in
+         -a|--attach|--attachment)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            if [ -z "${attachments}" ]
+            then
+               attachments="$1"
+            else
+               attachments="${attachments}
+$1"
+            fi
+         ;;
+
+         -f|--force)
+            MULLE_FLAG_MAGNUM_FORCE='YES'
+         ;;
+
+         -h*|--help|help)
+            usage
+         ;;
+
+         --allow-empty)
+            OPTION_EMPTY_OK='YES'
+         ;;
+
+         --reference-attach)
+            OPTION_REFERENCE_ATTACH='YES'
+         ;;
+
+         --local)
+            ai_provider='local'
+         ;;
+
+         --if-missing)
+            OPTION_IF_MISSING='YES'
+         ;;
+
+         --provider)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            ai_provider="$1"
+         ;;
+
+         --search-path)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            SEARCH_PATH="$1"
+         ;;
+
+         --prompt)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            PROMPT="$1"
+         ;;
+
+         --prompt-aux)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            PROMPT_AUX="$1"
+         ;;
+
+         -t|--type|--prompt-dir|--plugin)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            PROMPT_TYPE="$1"
+         ;;
+
+         --prompt-intro)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            PROMPT_INTRO="$1"
+         ;;
+
+         --prompt-output-suffix)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            PROMPT_OUTPUT_SUFFIX="$1"
+         ;;
+
+         --prompt-output-extension)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            PROMPT_OUTPUT_EXTENSION=".${1#\.}"
+         ;;
+
+         --prompt-intro-aux)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            PROMPT_INTRO_AUX="$1"
+         ;;
+
+         --openrouter-key)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            OPENROUTER_KEY="$1"  # global
+         ;;
+
+         --ollama-model|--local-model)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            OLLAMA_MODEL="$1"  # global
+         ;;
+
+         --ollama-url)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            OLLAMA_URL="$1"  # global
+         ;;
+
+         --openrouter)
+            ai_provider='openrouter'
+         ;;
+
+         --model|--openrouter-model)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+ 
+            ai_model="$1"
+         ;;
+
+         -o|--output)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            OUTPUT="$1"
+         ;;
+
+         --keep-json)
+            OPTION_KEEP_JSON='YES'
+         ;;
+
+         --script)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+
+            SCRIPT="$1"
+         ;;
+
+         --no-src)
+            SCRIPT_SRC=''
+         ;;
+
+         --version)
+            printf "%s\n" "${MULLE_EXECUTABLE_VERSION}"
+            exit 0
+         ;;
+
+         -)
+            break
+         ;;
+
+         -*)
+            usage "Unknown flag \"$1\""
+         ;;
+
+         *)
+            break
+         ;;
+      esac
+
+      shift
+   done
+
+   options_setup_trace "${MULLE_TRACE}" && set -x
+
+   case "${ai_provider}" in
+      ''|'openrouter')
+         ai_provider='openrouter'
+      ;;
+
+      'local'|'ollama')
+         ai_provider='local'
+      ;;
+
+      *)
+         fail "Unsupported AI provider \"${ai_provider}\""
+      ;;
+   esac
+
+   case "${ai_provider}" in
+      'openrouter')
+         OPENROUTER_MODEL="${ai_model:-${OPENROUTER_MODEL:-${OPENROUTER_MODEL_DEFAULT}}}"
+         ai_label="${OPENROUTER_MODEL}"
+      ;;
+
+      'local')
+         OLLAMA_MODEL="${OLLAMA_MODEL:-${ai_model:-${OLLAMA_MODEL_DEFAULT}}}"
+         OLLAMA_URL="${OLLAMA_URL:-${OLLAMA_URL_DEFAULT}}"
+         ai_label="${OLLAMA_MODEL}"
+      ;;
+   esac
+
+   if [ $# -gt 0 ]
+   then
+      script="$1"
+      shift
+   fi
+
+   if [ $# -gt 0 ]
+   then
+      output="$1"
+      shift
+   fi
+
+   if [ $# -ne 0 ]
+   then
+      usage "Superflous arguments $*"
+   fi
+
+
+   local prompt_optional='optional'
+
+   if [ ! -z "${prompt_type}" ]
+   then
+      prompt_optional= # now required!
+
+      local plugin_dir
+
+      r_filepath_concat "${executabledir}" "${prompt_type}"
+      plugin_dir="${RVAL}"
+
+      if [ ! -d "${plugin_dir}" ]
+      then
+         fail "Plugin directory \"${plugin_dir}\" not found"
+      fi
+
+      if [ -x "${plugin_dir}/plugin.sh" ]
+      then
+         . "${plugin_dir}/plugin.sh" || exit 1
+      else
+         if [ -f "${plugin_dir}/plugin.sh" ]
+         then
+            fail "Must make \"${plugin_dir}/plugin.sh\" executable"
+         fi
+      fi
+   fi
+
+
+   local tmpfile
+
+   case "${script}" in
+      ''|'-')
+         r_make_tmp_file "ai-prompt" "txt"
+         tmpfile="${RVAL}"
+         script="${RVAL}"
+         script_src=''
+         input_label='USER_REQUEST'
+         cat > "${script}"
+      ;;
+   esac
+
+   local rc
+
+   (
+      case "${output}" in
+         '-'|'DEFAULT')
+            output='-'
+         ;;
+
+         '')
+            r_extensionless_basename "${script}"
+            output="${RVAL}-${prompt_output_suffix}${prompt_output_extension}"
+         ;;
+      esac
+
+      if [ "${OPTION_IF_MISSING}" = 'YES' -a "${output}" != '-' ] && [ -e "${output}" ]
+      then
+         log_verbose "${C_RESET_BOLD}${output}${C_VERBOSE} already exists"
+         exit 0
+      fi
+
+      log_setting "OUTPUT           : ${output}"
+      log_setting "PROMPT           : ${prompt}"
+      log_setting "PROMPT_AUX       : ${prompt_aux}"
+      log_setting "PROMPT_INTRO     : ${prompt_intro}"
+      log_setting "PROMPT_INTRO_AUX : ${prompt_intro_aux}"
+      log_setting "PROMPT_TYPE      : ${prompt_type}"
+      log_setting "SCRIPT           : ${script}"
+      log_setting "SCRIPT_SRC       : ${script_src}"
+      log_setting "SEARCH_PATH      : ${search_path}"
+      log_setting "ATTACHMENTS      : ${attachments}"
+      log_setting "REFERENCE_ATTACH : ${OPTION_REFERENCE_ATTACH:-NO}"
+      log_setting "AI_PROVIDER      : ${ai_provider}"
+      log_setting "AI_MODEL         : ${ai_label}"
+
+      if [ "${ai_provider}" = 'local' ]
+      then
+         log_setting "OLLAMA_URL       : ${OLLAMA_URL}"
+      fi
+
+      log_fluff "Creating prompt"
+
+      local input_limit
+
+      r_input_limit "${ai_label}"
+      input_limit="${RVAL}"
+
+      if [ -z "${input_limit}" -o "${input_limit}" -eq 0 ]
+      then
+         log_warning "Unsupported model \"${ai_label}\""
+         input_limit=$((128000 * 4))
+      fi
+
+      local ai_prompt
+
+      r_prompt "${input_limit}"       \
+               "${prompt_intro}"      \
+               "${prompt_intro_aux}"  \
+               "${prompt}"            \
+               "${prompt_aux}"        \
+               "${prompt_type}"       \
+               "${prompt_optional}"   \
+                "${script}"            \
+                "${script_src}"        \
+                "${search_path}"       \
+                "${attachments}"       \
+                "${input_label}"       \
+                "${OPTION_REFERENCE_ATTACH}" || exit 1
+      ai_prompt="${RVAL}"
+
+
+      log_info "${OPENROUTER_INFO:-Ruminating} for ${C_RESET_BOLD}${output}${C_INFO} with ${C_MAGENTA}${C_BOLD}${ai_label}${C_INFO} via ${ai_provider}"
+
+      local text
+
+       if [ "${OPTION_REFERENCE_ATTACH}" = 'YES' ]
+       then
+          r_reference_attachment_catalog "${attachments}"
+          if [ ! -z "${RVAL}" ]
+          then
+             r_retrieval_response "${ai_provider}" \
+                                  "${attachments}" \
+                                  "${ai_prompt}" || fail "${ai_provider} retrieval call failed"
+             text="${RVAL}"
+          else
+             text=$(call_ai "${ai_provider}" \
+                            "${attachments}" \
+                            "${ai_prompt}") || fail "${ai_provider} call failed"
+          fi
+       else
+          text=$(call_ai "${ai_provider}" \
+                         "${attachments}" \
+                         "${ai_prompt}") || fail "${ai_provider} call failed"
+       fi
+
+
+      log_debug "text: ${text}"
+
+      if [ -z "${text}" -a "${OPTION_EMPTY_OK}" != 'YES' ]
+      then
+         fail "Lazy AI ${ai_label} did not bother to return any text"
+      fi
+
+      # plugin
+      if [ "$(type -t text_filter)" = "function" ]
+      then
+         log_fluff "Filtering text"
+         text="$(rexekutor text_filter <<< "${text}")"
+         log_debug "text: ${text}"
+      fi
+
+      log_setting "PROMPT_OUTPUT_SUFFIX     : ${prompt_output_suffix}"
+      log_setting "PROMPT_OUTPUT_EXTENSION  : ${prompt_output_extension}"
+
+      case "${output}" in
+         '-')
+            printf "%s\n" "${text}"
+            return 0
+         ;;
+      esac
+
+      redirect_exekutor "${output}" printf "%s\n" "${text}"
+   )
+   rc=$?
+
+   remove_file_if_present "${tmpfile}"
+
+   return $rc
+}
+
+main "$@"

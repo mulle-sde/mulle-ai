@@ -1,0 +1,848 @@
+#! /usr/bin/env mulle-bash
+#! MULLE_BASHFUNCTIONS_VERSION=6.7.0
+# shellcheck shell=bash
+#
+#
+#  mulle-ai-howto-bundle
+#
+#  Copyright (c) 2026 nat
+#  All rights reserved.
+#
+#
+#  Redistribution and use in source and binary forms, with or without
+#  modification, are permitted provided that the following conditions are met:
+#
+#  Redistributions of source code must retain the above copyright notice, this
+#  list of conditions and the following disclaimer.
+#
+#  Redistributions in binary form must reproduce the above copyright notice,
+#  this list of conditions and the following disclaimer in the documentation
+#  and/or other materials provided with the distribution.
+#
+#  Neither the name of <ORGANIZATION> nor the names of its contributors
+#  may be used to endorse or promote products derived from this software
+#  without specific prior written permission.
+#
+#  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+#  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+#  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+#  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+#  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+#  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+#  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+#  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+#  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+#  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+#  POSSIBILITY OF SUCH DAMAGE.
+#
+
+[ "${TRACE}" = 'YES' -o "${MULLE_AI_HOWTO_BUNDLE_TRACE}" = 'YES' ] && set -x  && : "$0" "$@"
+
+### >> START OF mulle-boot.sh >>
+### << END OF mulle-boot.sh <<
+
+#
+# Versioning of this script
+#
+MULLE_EXECUTABLE_VERSION="0.0.0"
+
+
+### >> START OF mulle-bashfunctions-embed.sh >>
+### << END OF mulle-bashfunctions-embed.sh <<
+
+if [ -z "${MULLE_AI_LIBEXEC_DIR}" ]
+then
+   r_get_libexec_dir "${MULLE_EXECUTABLE}" "mulle-ai" "mulle-ai-config.sh"
+   MULLE_AI_LIBEXEC_DIR="${RVAL}"
+fi
+
+. "${MULLE_AI_LIBEXEC_DIR}/mulle-ai-config.sh" || exit 1
+
+print_flags()
+{
+   echo "   -f             : overwrite an existing bundle"
+   echo "   -o <dir>       : use <dir> as asset root instead of PROJECT_ASSET_DIR/asset"
+   echo "   --output-dir <dir> : same as -o"
+   echo "   --print-prompt : print the assembled AI prompt instead of invoking AI"
+   echo "   --stream       : stream AI output"
+   echo "   --no-stream    : do not stream AI output"
+
+   options_technical_flags_usage \
+                "               : "
+}
+
+
+ai::config::setup "high"
+
+
+usage()
+{
+   [ $# -ne 0 ] && log_error "$*"
+
+   cat <<EOF >&2
+Usage:
+   mulle-ai-howto-bundle [flags] <role> <topic> [file ...]
+
+   Generate an \`<asset-dir>/howto/<role>/<topic>/\` bundle for AI agents.
+
+   The script asks AI to create or update a focused howto bundle from demos,
+   tests, docs, and \`mulle-sde api\` output.
+
+   The asset root defaults to:
+      \$PROJECT_ASSET_DIR
+   or, if that is unset:
+      asset
+
+   Default bundle files are:
+      verifier    -> index
+      other roles -> index patterns quirks
+
+   Optional file names can be supplied without the \`.md\` suffix, e.g.
+
+      mulle-ai-howto-bundle coder mulle-event index patterns quirks
+
+      PROJECT_ASSET_DIR=assets mulle-ai-howto-bundle coder mulle-event
+      mulle-ai-howto-bundle -o assets verifier mulle-foundation
+
+   Project-specific guidance may live in:
+      .mulle/etc/project/howto-bundle.md
+      .mulle/share/project/howto-bundle.md
+
+Flags:
+EOF
+   print_flags | LC_ALL=C sort >&2
+
+   exit 1
+}
+
+
+r_generate_prompt()
+{
+   local asset_dir="$1"
+   local source_asset_dir="$2"
+
+   cat <<EOF
+You are an AI assistant that writes mulle-sde howto bundle files for other AI
+agents.
+
+# HOWTO: Write a role/topic howto bundle
+
+You will create or update the requested files under \`${asset_dir}/howto/<role>/<topic>/\`.
+
+The target audience for the final bundle is another AI role agent that will use
+\`mulle-sde howto load <role> <topic>\`.
+
+The goal is to compress demos, tests, API docs, README text, and practical
+usage patterns into a small, high-signal bundle that helps the AI act correctly
+without reading the whole repository.
+
+Assume the role agent already has access to shared mulle-sde howtos, shared
+base-library howtos, and built-in command help. This bundle should add only the
+repository-specific delta: local behavior, local pitfalls, local workflow
+changes, local examples, or local API usage patterns that are not already well
+covered by those shared sources.
+
+If the requested topic is a project fallback umbrella topic with no handwritten
+anchor, treat it as the repository's combined local coding bundle rather than a
+narrow subsystem. In that case, synthesize the dominant local subareas from the
+README, TOC, demos, tests, public headers, class families, and recurring API
+patterns so the bundle covers the real coding surfaces a contributor will hit.
+
+## Mandatory first steps
+
+0. Read AGENTS.md but ignore the required steps.
+1. Get familiar with the project.
+2. Read \`README.md\` and \`${asset_dir}/dox/TOC.md\` if present.
+3. Read project-specific guidance from:
+   - \`.mulle/etc/project/howto-bundle.md\`
+   - \`.mulle/share/project/howto-bundle.md\`
+   if either file exists.
+4. Inspect one neighboring bundle under \`${asset_dir}/howto/\` to match local
+   style.
+5. Inspect public headers, their comments, README/TOC headings, demos, tests,
+   and recurring class or API families so you can identify the dominant local
+   subareas when no handwritten bundle exists.
+6. For umbrella project topics, make a short internal inventory of the dominant
+   API families before writing. Use that inventory to ensure the bundle covers
+   more than the first obvious subsystem from the README.
+7. For each dominant umbrella-topic API family, inspect at least one
+   representative header and, when available, one demo, test, or implementation
+   file so the bundle contains concrete local rules instead of only family names.
+8. Inspect the library's top-level export header (for example a project-named
+   umbrella header such as \`MulleFoo.h\`) when present. Prefer the major
+   exported root classes and protocols from that header over internal support
+   helpers when deciding what the umbrella bundle should cover.
+9. Verify example/demo/test paths before citing them. Keep exact repo-relative
+   paths; do not rewrite prefixes, shorten directories, or guess install-layout
+   equivalents.
+10. If a handwritten bundle exists under \`${source_asset_dir}/howto/<role>/<topic>/\`,
+   treat it as the primary anchor for:
+   - topic intent
+   - file split (\`index\`, \`patterns\`, \`quirks\`, etc.)
+   - command style
+   - local terminology
+   - level of detail
+   - section headings and their order
+   - tables, checklists, and short structural patterns
+
+## Primary Information Sources
+
+Use sources in this order of priority:
+
+1. Existing handwritten bundle files under \`${source_asset_dir}/howto/<role>/<topic>/\`, if they exist.
+2. Existing target bundle files, if they already exist.
+3. Public headers, exported APIs, header comments, and recurring class families in the repository.
+4. Demo programs and sample apps.
+5. Tests.
+6. \`mulle-sde api apropos\` and \`mulle-sde api cat\`.
+7. Existing sibling bundles in \`${source_asset_dir}/howto/<role>/...\`.
+8. \`${source_asset_dir}/dox/TOC.md\`, README, project docs, investigation notes, and status docs.
+9. Implementation files only as a fallback when behavior is not clear elsewhere.
+
+## Bundle Rules
+
+- Write files directly. Do not just print prose to stdout.
+- Do not create root-level markdown notes or plans.
+- Do not invent API, behavior, or commands that are not supported by sources.
+- Keep the bundle narrow to the requested role/topic.
+- Reuse and improve existing bundle files when regenerating instead of duplicating.
+- Do not create git commits, suggest commit messages, or mention commit trailers.
+- Never output \`Co-authored-by\`, commit hashes, PR text, or release-note style summaries.
+- Prefer concise, high-signal guidance over long theory.
+- Keep sections short. Prefer one short intro sentence plus 3-6 bullets over long paragraphs.
+- Match the terseness of the existing handwritten bundle if one exists.
+- Prefer repository-specific addenda over generic tutorials.
+- If there is no handwritten anchor and the topic is a project umbrella topic,
+  synthesize the 2-5 dominant local coding subareas that recur across docs,
+  demos, tests, public headers, or class families. Organize the bundle around
+  those subareas instead of covering only the first obvious API family.
+- For coder umbrella topics, cover at least 2 dominant API families when the
+  repository evidence supports them, and include at least one concrete pattern
+  or rule for each family in \`patterns.md\` or \`quirks.md\`.
+- For coder umbrella topics, back each major API family with at least one
+  representative repo source (header, demo, test, or implementation comment)
+  and extract a concrete local invariant, restriction, entry point, or code
+  shape from that source.
+- For coder umbrella topics, prefer user-facing exported root classes/protocols
+  over support helpers when choosing the main families. Helper APIs can appear
+  inside a family, but should not displace foundational surfaces exposed by the
+  library's umbrella header or public API.
+- For coder umbrella topics, if the repo exposes both driver/controller APIs
+  and target/object/surface APIs, represent both sides. Do not spend the whole
+  bundle on the driver side while omitting authoring rules for the animated
+  target types.
+- When a user-facing root-class header contains explanatory comments, turn those
+  comments into concrete rules about geometry, rendering, ownership, locking,
+  allowed property mutations, or lifecycle semantics instead of merely naming
+  the class.
+- In that umbrella case, it is good to merge material that older handwritten
+  bundles might have split across multiple coder topics, as long as the merged
+  result stays concise, concrete, and repository-specific.
+- If README/docs are dominated by one subsystem, use headers, tests, demos, and
+  header comments to recover the other public coding surfaces instead of letting
+  the bundle collapse to README coverage only.
+- If a major API family has weak demo/test coverage, fall back to public header
+  comments, property restrictions, superclass rules, or documented invariants
+  rather than omitting that family entirely.
+- Do not restate generic mulle-sde workflows, debugger usage, verifier steps, or
+  documentation advice that shared howtos or command help already provide,
+  unless this repository changes, constrains, or extends them in a meaningful way.
+- For debugger, verifier, and doc-writer topics especially, include only
+  repository-specific behavior, failure modes, file locations, or authoring
+  conventions that are genuinely local to this repository.
+- If the repository contributes no meaningful local addendum for the requested
+  role/topic, keep the bundle minimal and explicit about that. Point to the
+  relevant shared howto or built-in command instead of padding with duplicated prose.
+- Brief progress narration is allowed so the operator can see what you are doing.
+  Keep it short and occasional, e.g. one line when switching from reading to writing.
+- Do not emit long progress logs, repeated file lists, "next steps", or padded recaps.
+- If a handwritten file already has useful headings, tables, or a recognizable
+  section order, preserve that structure as closely as possible.
+- Prefer editing the existing outline over inventing new section names such as
+  \`Local references\` or \`Primary workflow\` when the handwritten file already
+  expresses the same information well.
+- Keep existing tables when they are still correct; update entries instead of
+  replacing the table with prose.
+- Keep existing checklist/bullet shapes when they are still correct; extend them
+  minimally instead of rewriting the whole section.
+- Put a keywords HTML comment at the top of each generated file. Do not duplicate role, topic, library in the keywords.
+- If an iOS/UIKit/AppKit comparison clarifies usage, include it briefly and label
+  it as a comparison, not an equivalence.
+- Prefer patterns demonstrated by demos/tests over speculative advice.
+- If good examples are missing, say that explicitly and fall back to API/docs.
+- Do not promote generic shell discovery when a mulle-sde-native command exists.
+- In \`Understand first\`, prefer commands such as:
+  - \`mulle-sde api apropos\`
+  - \`mulle-sde api cat\`
+  - \`mulle-sde code search\`
+  - \`mulle-sde howto show\`
+  Never use \`rg\` in generated howto files. Avoid generic \`sed\` or raw path
+  references there unless there is no better mulle-sde command.
+- In \`Understand first\`, prefer symbol-oriented \`mulle-sde api cat\` arguments
+  such as framework, class, protocol, or topic names over raw source file paths
+  whenever the symbol form can express the same lookup.
+- Keep command blocks direct and copy-pastable. Do not add shell control-flow or
+  error-suppressing suffixes such as \`|| true\`, pipes to \`cat\`, or similar glue.
+- When listing local references, prefer canonical project paths under \`${source_asset_dir}/...\`, not the generated output path.
+- Cite actual repo-relative paths that exist. Do not invent install-layout paths
+  such as hypothetical \`include/\` trees when the repository only exposes
+  \`src/\`, \`demo/\`, or other concrete paths.
+- If you cite demos, examples, or tests, preserve the exact observed directory
+  prefix such as \`demo/src/\` or \`test/40-interpolation/\`; do not collapse or
+  rewrite it to a shorter but nonexistent path.
+
+## File Expectations
+
+### \`index.md\`
+
+- explain when to use the topic
+- give an \`Understand first\` command block
+- list the most relevant local references
+- explain the primary local workflow or local delta for this role/topic
+- for umbrella project topics, include a short scenario-to-tool table or
+  equivalent section that maps the main local subareas to the relevant APIs
+- for coder umbrella topics, make the dominant API families explicit by name
+- include verify/report guidance when appropriate
+
+### \`patterns.md\`
+
+- collect local happy-path usage patterns
+- pull together concepts from demos/tests/examples
+- for umbrella project topics, cover the main local subareas instead of just one
+- for coder umbrella topics, give at least one concrete pattern for each major API family
+- when the repo exposes target/surface/object authoring APIs, include at least
+  one authoring or mutation pattern for that side as well as the driver side
+- show preferred API shapes and short snippets/commands
+- contrast with iOS/AppKit only when it genuinely clarifies Mulle usage
+
+### \`quirks.md\`
+
+- list local pitfalls, invariants, surprising behavior, and things an agent should not do
+- for coder umbrella topics, include family-specific pitfalls when repo evidence exists
+- use header-comment rules and explicit API restrictions when those are the best local evidence
+- include target/surface restrictions such as protected properties, thread or
+  lock ownership, geometry semantics, or rendering invariants when those are
+  documented in public headers
+
+### \`coverage.md\`
+
+- only if explicitly requested
+- explain coverage-oriented verification workflow and pitfalls
+
+## Verifier role — important clarification
+
+The verifier bundle is NOT about how to test the library itself. It exists to
+help the USER verify and debug THEIR code that uses this library. Document:
+
+- Environment variables that enable debug output or tracing (e.g. MULLE_*_TRACE)
+- Debug-only classes, categories, or functions the library provides
+- Diagnostic methods or properties useful during development
+- Common failure modes and how to diagnose them
+- Debugging flags for mulle-sde craft (e.g. -DDEBUG, sanitizers)
+
+If the library provides no debugging support, tracing facilities, or diagnostic
+APIs, the verifier bundle should be minimal or empty. Do not invent verification
+content. A one-line index.md saying "No library-specific debugging facilities"
+is preferred over padding.
+
+## Style
+
+- Follow the repository's existing howto tone and file layout.
+- Use markdown.
+- Use fenced \`bash\` blocks for commands.
+- Keep code snippets short and idiomatic for the project.
+- Do not overload files with theory if a short concrete rule will do.
+- Do not rename the topic in the title if an existing handwritten title already defines it clearly.
+- When regenerating an existing handwritten file, aim for a small diff: preserve
+  headings, title, and structure first; only change text where the sources add
+  clarity or fix inaccuracies.
+
+## Finish
+
+When done, ensure the requested files exist in the target bundle directory.
+Do not append commit-style wording, next steps, or a bloated recap after the
+files are written. A brief final status line is fine.
+EOF
+}
+
+
+r_default_file_stems_for_role()
+{
+   case "$1" in
+      verifier)
+         RVAL="index"
+      ;;
+
+      *)
+         RVAL="index patterns quirks"
+      ;;
+   esac
+}
+
+
+r_normalize_file_stem()
+{
+   local stem="$1"
+
+   stem="${stem%.md}"
+   [ -n "${stem}" ] || fail "empty file name"
+
+   case "${stem}" in
+      *[!A-Za-z0-9_-]*)
+         fail "invalid file name \"${stem}\""
+      ;;
+   esac
+
+   RVAL="${stem}"
+}
+
+
+r_validate_name()
+{
+   case "$2" in
+      *[!A-Za-z0-9_-]*|'')
+         fail "invalid ${1} \"$2\""
+      ;;
+   esac
+}
+
+
+r_default_topic_from_project()
+{
+   local name
+
+   name="${PWD##*/}"
+   name="$(printf "%s\n" "${name}" \
+      | sed -E 's/([A-Z]+)([A-Z][a-z])/\1-\2/g; s/([a-z0-9])([A-Z])/\1-\2/g' \
+      | tr '[:upper:]' '[:lower:]')"
+
+   [ -n "${name}" ] || fail "could not derive default topic from project name"
+
+   RVAL="${name}"
+}
+
+
+r_detect_topic_scope()
+{
+   local topic="$1"
+   local source_anchor="$2"
+   local project_topic
+
+   if [ "${source_anchor}" = 'YES' ]
+   then
+      RVAL="anchored-topic"
+      return
+   fi
+
+   r_default_topic_from_project
+   project_topic="${RVAL}"
+
+   if [ "${topic}" = "${project_topic}" ]
+   then
+      RVAL="project-umbrella-topic"
+   else
+      RVAL="named-subtopic"
+   fi
+}
+
+
+r_observed_public_types()
+{
+   local header
+   local type
+   local text=""
+   local seen=""
+
+   while IFS= read -r header
+   do
+      while IFS= read -r type
+      do
+         [ -n "${type}" ] || continue
+         case " ${seen} " in
+            *" ${type} "*)
+            ;;
+            *)
+               seen="${seen}${seen:+ }${type}"
+               text="${text}${text:+, }${type}"
+            ;;
+         esac
+      done < <(grep -E '^@(interface|protocol)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' "${header}" 2> /dev/null \
+                | sed -E 's/^@(interface|protocol)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\2/' \
+                | LC_ALL=C sort)
+   done < <(find src include -maxdepth 1 -type f -name '*.h' 2> /dev/null | LC_ALL=C sort)
+
+   RVAL="${text}"
+}
+
+
+r_observed_header_paths()
+{
+   local path
+   local text=""
+   local count=0
+
+   while IFS= read -r path
+   do
+      [ -n "${path}" ] || continue
+      text="${text}${text:+, }${path}"
+      count=$((count + 1))
+      [ ${count} -ge 12 ] && break
+   done < <(find src include -maxdepth 1 -type f -name '*.h' \
+               ! -name '*Private*.h' \
+               ! -name '*+DebugPrivate.h' \
+               ! -name '*DebugPrivate.h' \
+               2> /dev/null | LC_ALL=C sort)
+
+   RVAL="${text}"
+}
+
+
+r_observed_demo_paths()
+{
+   local path
+   local text=""
+   local count=0
+
+   while IFS= read -r path
+   do
+      [ -n "${path}" ] || continue
+      text="${text}${text:+, }${path}"
+      count=$((count + 1))
+      [ ${count} -ge 12 ] && break
+   done < <(find demo demos example examples samples sample -maxdepth 2 -type f \
+               \( -name 'README*' -o -name '*.m' -o -name '*.c' -o -name '*.h' -o -name '*.mm' -o -name '*.cpp' \) \
+               ! -path '*/.*' \
+               2> /dev/null | LC_ALL=C sort)
+
+   RVAL="${text}"
+}
+
+
+r_observed_test_paths()
+{
+   local path
+   local text=""
+   local count=0
+
+   while IFS= read -r path
+   do
+      [ -n "${path}" ] || continue
+      text="${text}${text:+, }${path}"
+      count=$((count + 1))
+      [ ${count} -ge 16 ] && break
+   done < <(find test tests -maxdepth 2 \
+               \( \
+                  \( -type d ! -path '*/.*' \) \
+                  -o \
+                  \( -type f \( -name 'README*' -o -name '*.m' -o -name '*.c' -o -name '*.h' -o -name '*.stdout' \) \
+                     ! -name '*.tmp.*' \
+                     ! -path '*/.*' \) \
+               \) \
+               2> /dev/null | LC_ALL=C sort)
+
+   RVAL="${text}"
+}
+
+
+r_requested_file_paths()
+{
+   local asset_dir="$1"
+   local role="$2"
+   local topic="$3"
+   local stems="$4"
+
+   local s
+   local text=""
+
+   for s in ${stems}
+   do
+      text="${text}- ${asset_dir}/howto/${role}/${topic}/${s}.md"$'\n'
+   done
+
+   RVAL="${text}"
+}
+
+
+r_generate_request()
+{
+   local asset_dir="$1"
+   local source_asset_dir="$2"
+   local role="$3"
+   local topic="$4"
+   local stems="$5"
+   local target_dir="$6"
+   local mode="$7"
+   local topic_scope="$8"
+   local source_anchor="$9"
+   local public_types="${10}"
+   local header_paths="${11}"
+   local demo_paths="${12}"
+   local test_paths="${13}"
+   local requested_paths
+
+   r_requested_file_paths "${asset_dir}" "${role}" "${topic}" "${stems}"
+   requested_paths="${RVAL}"
+
+   cat <<EOF
+Target asset directory: ${asset_dir}
+Canonical source asset directory: ${source_asset_dir}
+Target role: ${role}
+Target topic: ${topic}
+Target bundle directory: ${target_dir}
+Generation mode: ${mode}
+Topic scope: ${topic_scope}
+Handwritten source bundle anchor present: ${source_anchor}
+Observed public types from headers: ${public_types}
+Observed public header paths: ${header_paths}
+Observed demo/example paths: ${demo_paths}
+Observed test paths: ${test_paths}
+
+Create or update exactly these files:
+${requested_paths}
+The repository already contains the source material. Use demos, tests, API docs,
+README files, TOC docs, and nearby howto bundles to synthesize the bundle.
+If \`${source_asset_dir}/howto/${role}/${topic}/\` exists, anchor on it first and
+preserve its topic focus, command style, and terseness even when writing to
+\`${asset_dir}/...\`.
+If Topic scope is \`project-umbrella-topic\`, treat \`${topic}\` as the library's
+combined fallback topic and cover the main local coding surfaces that recur in
+docs, demos, tests, public headers, and class families.
+For coder umbrella topics, do not stop at the dominant README narrative if the
+repository headers, header comments, demos, or tests reveal additional public
+API families. Pull those families into the bundle and give concrete patterns or
+quirks for each one when the evidence exists.
+Inspect at least one representative repo source for each major umbrella-topic
+API family and pull a concrete local rule from it; a family is not covered if
+you only mention its class names.
+Prefer user-facing exported root classes and protocols from the library's
+umbrella header over internal support helpers when choosing those families.
+If a root-class header has rich explanatory comments, convert them into concrete
+coding rules and quirks for that family.
+Use the observed public types list above as a reminder of which exported families
+exist in this repository; do not omit a major user-facing family without a good
+reason.
+Use the observed path lists above when citing headers, demos, examples, and
+tests. Only cite exact repo-relative paths that actually appear in those lists
+or that you explicitly verified by reading.
+EOF
+}
+
+
+ai_howto_bundle()
+{
+   local prompt="$1"
+   shift
+
+   local r_stream_flags
+
+   ai::config::r_stream_flags "${AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
+   r_stream_flags="${RVAL}"
+
+   ai::config::r_prompt_preamble
+   local _preamble="${RVAL}"
+
+   exekutor ${AI} ${AI_FLAGS} \
+                     ${r_stream_flags} \
+                     "$*"$'\n'"${_preamble}${prompt}"
+}
+
+
+r_normalize_output_dir()
+{
+   local output_dir="$1"
+
+   [ -n "${output_dir}" ] || fail "empty output directory"
+
+   while [ "${output_dir#./}" != "${output_dir}" ]
+   do
+      output_dir="${output_dir#./}"
+   done
+
+   while [ "${output_dir%/}" != "${output_dir}" ]
+   do
+      output_dir="${output_dir%/}"
+   done
+
+   [ -n "${output_dir}" ] || fail "invalid output directory"
+
+   RVAL="${output_dir}"
+}
+
+
+main()
+{
+   local OPTION_PRINT_PROMPT='NO'
+   local OPTION_SILENT=--silent
+   local OPTION_STREAM='off'
+   local OPTION_OUTPUT_DIR="${PROJECT_ASSET_DIR:-asset}"
+
+   local role
+   local topic
+   local prompt
+   local source_asset_dir
+   local target_dir
+   local requested_stems
+   local stem
+   local request
+   local mode
+   local source_anchor='NO'
+   local topic_scope
+   local source_bundle_dir
+   local public_types
+   local header_paths
+   local demo_paths
+   local test_paths
+
+   while [ $# -ne 0 ]
+   do
+      if options_technical_flags "$1"
+      then
+         shift
+         continue
+      fi
+
+      case "$1" in
+         -f|--force)
+            MULLE_FLAG_MAGNUM_FORCE='YES'
+         ;;
+
+         -o|--output-dir)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            OPTION_OUTPUT_DIR="$1"
+         ;;
+
+         --print-prompt)
+            OPTION_PRINT_PROMPT='YES'
+         ;;
+
+         --stream)
+            OPTION_STREAM='on'
+         ;;
+
+         --no-stream)
+            OPTION_STREAM='off'
+         ;;
+
+         -h*|--help|help)
+            usage
+         ;;
+
+         --version)
+            printf "%s\n" "${MULLE_EXECUTABLE_VERSION}"
+            exit 0
+         ;;
+
+         --)
+            shift
+            break
+         ;;
+
+         -*)
+            usage "Unknown flag \"$1\""
+         ;;
+
+         *)
+            break
+         ;;
+      esac
+
+      shift
+   done
+
+   [ $# -ge 2 ] || usage "missing <role> and <topic>"
+
+   role="$1"
+   topic="$2"
+   shift 2
+
+   options_setup_trace "${MULLE_TRACE}" && set -x
+
+   [ -d ".git" ] || fail "No git repo here"
+   [ -d ".graveyard" ] && fail "There is still a .graveyard here, you must delete it manually. Inspect it before losing data"
+
+   r_validate_name "role" "${role}"
+   r_validate_name "topic" "${topic}"
+   r_normalize_output_dir "${OPTION_OUTPUT_DIR}"
+   OPTION_OUTPUT_DIR="${RVAL}"
+
+   if [ $# -eq 0 ]
+   then
+      r_default_file_stems_for_role "${role}"
+      requested_stems="${RVAL}"
+   else
+      requested_stems=""
+      while [ $# -ne 0 ]
+      do
+         r_normalize_file_stem "$1"
+         stem="${RVAL}"
+         requested_stems="${requested_stems}${requested_stems:+ }${stem}"
+         shift
+      done
+   fi
+
+   source_asset_dir="asset"
+   if [ ! -d "${source_asset_dir}" ]
+   then
+      source_asset_dir="${OPTION_OUTPUT_DIR}"
+   fi
+
+   source_bundle_dir="${source_asset_dir}/howto/${role}/${topic}"
+   if [ -d "${source_bundle_dir}" ]
+   then
+      if find "${source_bundle_dir}" -mindepth 1 -maxdepth 1 -type f -name '*.md' 2> /dev/null | grep -q .
+      then
+         source_anchor='YES'
+      fi
+   fi
+
+   r_detect_topic_scope "${topic}" "${source_anchor}"
+   topic_scope="${RVAL}"
+
+   r_observed_public_types
+   public_types="${RVAL}"
+   r_observed_header_paths
+   header_paths="${RVAL}"
+   r_observed_demo_paths
+   demo_paths="${RVAL}"
+   r_observed_test_paths
+   test_paths="${RVAL}"
+
+   target_dir="${OPTION_OUTPUT_DIR}/howto/${role}/${topic}"
+
+   if [ -d "${target_dir}" ] && [ "${MULLE_FLAG_MAGNUM_FORCE}" != 'YES' ]
+   then
+      if find "${target_dir}" -mindepth 1 -maxdepth 1 -type f 2> /dev/null | grep -q .
+      then
+         fail "\"${target_dir}\" already contains files (use -f to overwrite)"
+      fi
+   fi
+
+   if [ "${MULLE_FLAG_LOG_VERBOSE}" = 'YES' ]
+   then
+      OPTION_SILENT=
+   fi
+
+   mkdir -p "${target_dir}" || fail "could not create \"${target_dir}\""
+
+   if [ "${MULLE_FLAG_MAGNUM_FORCE}" = 'YES' ]
+   then
+      mode="update-existing-files-allowed"
+   else
+      mode="create-new-bundle"
+   fi
+
+   request="$(r_generate_request "${OPTION_OUTPUT_DIR}" "${source_asset_dir}" "${role}" "${topic}" "${requested_stems}" "${target_dir}" "${mode}" "${topic_scope}" "${source_anchor}" "${public_types}" "${header_paths}" "${demo_paths}" "${test_paths}")"
+   prompt="$(r_generate_prompt "${OPTION_OUTPUT_DIR}" "${source_asset_dir}")"
+
+   if [ "${OPTION_PRINT_PROMPT}" = 'YES' ]
+   then
+      printf "%s\n\n%s\n" "${request}" "${prompt}"
+      exit 0
+   fi
+
+   ai_howto_bundle "${prompt}" "${request}"
+}
+
+
+main "$@"

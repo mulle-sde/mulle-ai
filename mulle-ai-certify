@@ -1,0 +1,356 @@
+#! /usr/bin/env mulle-bash
+#! MULLE_BASHFUNCTIONS_VERSION=6.6.3
+# shellcheck shell=bash
+#
+#
+#  mulle-ai-certify
+#
+#  Copyright (c) 2025 nat
+#  All rights reserved.
+#
+#  Redistribution and use in source and binary forms, with or without
+#  modification, are permitted provided that the following conditions are met:
+#
+#  Redistributions of source code must retain the above copyright notice, this
+#  list of conditions and the following disclaimer.
+#
+#  Redistributions in binary form must reproduce the above copyright notice,
+#  this list of conditions and the following disclaimer in the documentation
+#  and/or other materials provided with the distribution.
+#
+#  Neither the name of Mulle kybernetiK nor the names of its contributors
+#  may be used to endorse or promote products derived from this software
+#  without specific prior written permission.
+#
+#  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+#  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+#  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+#  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+#  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+#  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+#  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+#  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+#  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+#  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+#  POSSIBILITY OF SUCH DAMAGE.
+#
+
+[ "${TRACE}" = 'YES' -o "${MULLE_AI_CERTIFY_TRACE}" = 'YES' ] && set -x  && : "$0" "$@"
+
+### >> START OF mulle-boot.sh >>
+### << END OF mulle-boot.sh <<
+
+#
+# Versioning of this script
+#
+MULLE_EXECUTABLE_VERSION="0.0.0"
+
+
+### >> START OF mulle-bashfunctions-embed.sh >>
+### << END OF mulle-bashfunctions-embed.sh <<
+
+if [ -z "${MULLE_AI_LIBEXEC_DIR}" ]
+then
+   r_get_libexec_dir "${MULLE_EXECUTABLE}" "mulle-ai" "mulle-ai-config.sh"
+   MULLE_AI_LIBEXEC_DIR="${RVAL}"
+fi
+
+. "${MULLE_AI_LIBEXEC_DIR}/mulle-ai-config.sh" || exit 1
+
+
+print_flags()
+{
+   echo "   -f           : force (don't ask for confirmation)"
+   echo "   --dry-run    : show what would be sent to the reviewer, don't call AI"
+   options_technical_flags_usage \
+                "        : "
+}
+
+
+ai::config::setup "high"
+
+usage()
+{
+   [ $# -ne 0 ] && log_error "$*"
+
+   cat <<EOF >&2
+Usage:
+   mulle-ai-certify [flags] <task-file> <log-file>
+
+   An independent AI reviewer examines a task description and its execution
+   log to determine whether the task was completed successfully. If the
+   reviewer finds no errors, it outputs a certification hash. If errors are
+   found, it outputs a rejection with reasons.
+
+   The certification hash is based on the task file, log file, and a timestamp.
+   It must be stored in db.json alongside the "done" status to prove the task
+   was independently reviewed.
+
+   Files smaller than 256KB are inlined into the prompt. Larger files are
+   summarized (first 4K + last 4K + error/warning lines).
+
+Flags:
+EOF
+   print_flags
+   exit 1
+}
+
+#
+# Constants
+#
+INLINE_THRESHOLD=262144   # 256KB
+
+
+#
+# If a file is too large, produce a summary: first 4K, last 4K, and all
+# lines matching error patterns.
+#
+r_summarize_large_file()
+{
+   log_entry "r_summarize_large_file" "$@"
+
+   local filepath="$1"
+   local summary
+
+   summary="[FILE TOO LARGE FOR INLINE - SHOWING SUMMARY]
+[First 100 lines:]
+$(head -100 "${filepath}")
+
+[Last 100 lines:]
+$(tail -100 "${filepath}")
+
+[All lines containing error/fatal/fail (max 200):]
+$(grep -in 'error\|fatal\|fail' "${filepath}" | head -200)
+
+[All lines containing warning (max 50):]
+$(grep -in 'warning' "${filepath}" | head -50)
+[END OF SUMMARY]"
+
+   RVAL="${summary}"
+}
+
+
+#
+# Read file content, either inline or summarized
+#
+r_read_file_content()
+{
+   log_entry "r_read_file_content" "$@"
+
+   local filepath="$1"
+   local filesize
+
+   filesize="$(wc -c < "${filepath}")"
+
+   if [ "${filesize}" -le "${INLINE_THRESHOLD}" ]
+   then
+      RVAL="$(cat "${filepath}")"
+   else
+      r_summarize_large_file "${filepath}"
+   fi
+}
+
+
+#
+# Generate the certification hash from task + log + timestamp
+#
+r_generate_certification_hash()
+{
+   log_entry "r_generate_certification_hash" "$@"
+
+   local task_file="$1"
+   local log_file="$2"
+   local timestamp="$3"
+
+   local hash_input
+   hash_input="$(cat "${task_file}")${timestamp}$(cat "${log_file}")"
+   RVAL="$(printf '%s' "${hash_input}" | sha256sum | cut -c1-16)"
+}
+
+
+PROMPT_TEXT='You are an independent code review agent. Your ONLY job is to determine
+whether a task was completed successfully based on the execution log.
+
+You are NOT the agent that executed the task. You are a separate reviewer.
+Your job is adversarial — assume the executing agent may have been sloppy
+or made mistakes. Look for evidence of failure, not evidence of success.
+
+## Rules
+
+1. Read the TASK DESCRIPTION to understand what was supposed to happen.
+2. Read the EXECUTION LOG to see what actually happened.
+3. Look for ANY of these failure indicators:
+   - Lines containing "error", "fatal", "fail" (case-insensitive)
+   - Non-zero exit codes
+   - Missing expected output
+   - Warnings that indicate the task objective was not met
+   - Commands that were started but not completed
+   - Partial completion (some repos succeeded but others failed)
+4. A task is ONLY certified if there are ZERO errors that relate to the
+   task objective. Warnings are acceptable only if they clearly do not
+   affect the outcome.
+5. Errors in UNRELATED subsystems (e.g., a network timeout for an optional
+   fetch that is retried successfully) do not count as failures.
+
+## Output format
+
+If the task PASSED (no relevant errors):
+```
+CERTIFIED
+<reason: one line explaining why you believe it passed>
+```
+
+If the task FAILED (errors found):
+```
+REJECTED
+<reason: list each error found and why it means the task is not done>
+```
+
+Output ONLY one of the above blocks. No other text.'
+
+
+main()
+{
+   local OPTION_FORCE='NO'
+   local OPTION_DRY_RUN='NO'
+
+   while [ $# -ne 0 ]
+   do
+      case "$1" in
+         -h*|--help|help)
+            usage
+         ;;
+
+         -f)
+            OPTION_FORCE='YES'
+         ;;
+
+         --dry-run)
+            OPTION_DRY_RUN='YES'
+         ;;
+
+         -*)
+            usage "Unknown flag \"$1\""
+         ;;
+
+         *)
+            break
+         ;;
+      esac
+      shift
+   done
+
+   local task_file="$1"
+   local log_file="$2"
+
+   [ -z "${task_file}" ] && usage "Missing task-file argument"
+   [ -z "${log_file}" ]  && usage "Missing log-file argument"
+   [ ! -f "${task_file}" ] && fail "Task file not found: ${task_file}"
+   [ ! -f "${log_file}" ]  && fail "Log file not found: ${log_file}"
+
+   local task_content
+   local log_content
+
+   r_read_file_content "${task_file}"
+   task_content="${RVAL}"
+
+   r_read_file_content "${log_file}"
+   log_content="${RVAL}"
+
+   ai::config::r_prompt_preamble
+   local _preamble="${RVAL}"
+
+   local full_prompt
+   printf -v full_prompt '%s%s\n\n## TASK DESCRIPTION\n\n%s\n\n## EXECUTION LOG\n\n%s' \
+      "${_preamble}" "${PROMPT_TEXT}" "${task_content}" "${log_content}"
+
+   if [ "${OPTION_DRY_RUN}" = 'YES' ]
+   then
+      log_info "Dry run — prompt would be:"
+      printf '%s\n' "${full_prompt}"
+      return 0
+   fi
+
+   # Call the AI reviewer
+   local stderr_file
+   r_make_tmp_file "certify-stderr"
+   stderr_file="${RVAL}"
+
+   local raw_output
+
+   ai::config::r_stream_flags "${AI_PROVIDER}" "YES" "off"
+   local r_stream_flags="${RVAL}"
+
+   log_info "Calling AI reviewer..."
+
+   # For large prompts, write to a temp file and pass via @file syntax
+   # (opencode supports reading prompt from a file with @path)
+   local prompt_file
+   r_make_tmp_file "certify-prompt"
+   prompt_file="${RVAL}"
+   printf '%s' "${full_prompt}" > "${prompt_file}"
+
+   raw_output=$(rexekutor ${AI} ${AI_FLAGS} ${r_stream_flags} "@${prompt_file}" 2> "${stderr_file}")
+   local rval=$?
+
+   remove_file_if_present "${prompt_file}"
+   local rval=$?
+
+   if [ ${rval} -ne 0 ]
+   then
+      log_error "AI call failed (exit ${rval})"
+      cat "${stderr_file}" >&2
+      remove_file_if_present "${stderr_file}"
+      return 1
+   fi
+
+   remove_file_if_present "${stderr_file}"
+
+   # Strip ANSI escape codes and opencode header lines ("> build · model")
+   raw_output="$(printf '%s' "${raw_output}" | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^> build' | sed '/^$/d')"
+
+   log_fluff "AI output: ${raw_output}"
+
+   # Parse the result
+   if printf '%s' "${raw_output}" | grep -q "^CERTIFIED"
+   then
+      local timestamp
+      timestamp="$(date -Iseconds)"
+
+      r_generate_certification_hash "${task_file}" "${log_file}" "${timestamp}"
+      local cert_hash="${RVAL}"
+
+      local reason
+      reason="$(printf '%s' "${raw_output}" | sed -n '2p')"
+
+      log_info "Task CERTIFIED"
+      log_info "Reason: ${reason}"
+      log_info "Hash: ${cert_hash}"
+      log_info "Timestamp: ${timestamp}"
+
+      # Output the certification record (can be captured by caller)
+      printf '{"certified":true,"hash":"%s","timestamp":"%s","reason":"%s"}\n' \
+         "${cert_hash}" "${timestamp}" "${reason}"
+      return 0
+
+   elif printf '%s' "${raw_output}" | grep -q "^REJECTED"
+   then
+      local reason
+      reason="$(printf '%s' "${raw_output}" | tail -n +2)"
+
+      log_warning "Task REJECTED"
+      log_warning "Reasons:"
+      printf '%s\n' "${reason}" >&2
+
+      printf '{"certified":false,"reason":"%s"}\n' \
+         "$(printf '%s' "${reason}" | tr '\n' ' ' | sed 's/"/\\"/g')"
+      return 2
+
+   else
+      log_error "Unexpected AI output (neither CERTIFIED nor REJECTED):"
+      printf '%s\n' "${raw_output}" >&2
+      return 3
+   fi
+}
+
+main "$@"

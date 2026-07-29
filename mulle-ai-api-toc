@@ -3,7 +3,7 @@
 # shellcheck shell=bash
 #
 #
-#  mulle-project-ai-api-toc.sh
+#  mulle-ai-api-toc.sh
 #
 #  Copyright (c) 2026 nat
 #  All rights reserved.
@@ -36,7 +36,7 @@
 #  POSSIBILITY OF SUCH DAMAGE.
 #
 
-[ "${TRACE}" = 'YES' -o "${MULLE_PROJECT_AI_API_TOC_TRACE}" = 'YES' ] && set -x  && : "$0" "$@"
+[ "${TRACE}" = 'YES' -o "${MULLE_AI_API_TOC_TRACE}" = 'YES' ] && set -x  && : "$0" "$@"
 
 ### >> START OF mulle-boot.sh >>
 ### << END OF mulle-boot.sh <<
@@ -50,6 +50,14 @@ MULLE_EXECUTABLE_VERSION="0.0.0"
 ### >> START OF mulle-bashfunctions-embed.sh >>
 ### << END OF mulle-bashfunctions-embed.sh <<
 
+if [ -z "${MULLE_AI_LIBEXEC_DIR}" ]
+then
+   r_get_libexec_dir "${MULLE_EXECUTABLE}" "mulle-ai" "mulle-ai-config.sh"
+   MULLE_AI_LIBEXEC_DIR="${RVAL}"
+fi
+
+. "${MULLE_AI_LIBEXEC_DIR}/mulle-ai-config.sh" || exit 1
+
 print_flags()
 {
    echo "   -f    : force operation"
@@ -62,8 +70,7 @@ print_flags()
 }
 
 
-AI="github-copilot"
-AI_FLAGS="--allow-all-tools --no-color --effort medium --model gpt-5-mini -p"
+ai::config::setup "medium"
 
 
 usage()
@@ -73,7 +80,7 @@ usage()
 
    cat <<EOF >&2
 Usage:
-   mulle-project-ai-api-toc [flags]
+   mulle-ai-api-toc [flags]
 
    Create an \`asset/dox/TOC.md\` file that gives an AI a quick overview
    over the API without overloading the context.
@@ -81,7 +88,7 @@ Usage:
    A per project prompt is read from
       ./mulle/{etc|share}/project/api-toc.md
 
-   Otherwise mulle-project-ai-api-toc falls back to its generic
+   Otherwise mulle-ai-api-toc falls back to its generic
    prompt.
 
 Flags:
@@ -124,6 +131,19 @@ resources in order of priority:
 3.  **README.md:** The project `README.md` usually provides a high-level overview that is perfect for the "Introduction & Purpose" section.
 4.  **.mulle/etc/sourcetree/config:** This file is the definitive source for identifying the direct dependencies for the "Dependencies" section.
 5.  **Implementation Files (`.c`):** Use these only as a last resort to clarify behavior that is not obvious from the headers or tests. The focus should remain on the public API.
+
+## CRITICAL: Signature accuracy
+
+**Every function signature, struct definition, and type name you write in the
+TOC.md MUST be copied verbatim from the actual header files.** Do not write
+signatures from memory or by analogy with other frameworks. Even when names
+look similar to well-known APIs, this library may use different parameter
+types, parameter order, or naming conventions.
+
+- Read the header before documenting a function
+- Copy the exact declaration — do not paraphrase or simplify
+- If you cannot find a symbol's signature in the headers, do not document it.
+  Omission is better than a wrong signature.
 
 ## General Guidelines
 
@@ -173,6 +193,10 @@ Below is the template to be used for each projects `asset/dox/TOC.md` file.
 ## 3. Core API & Data Structures
 
 This is the most critical section. It should be organized by header files or by major data structures.
+
+**All signatures below MUST be copied verbatim from headers. Use the exact
+parameter types, parameter names, and return types as declared. Do not
+paraphrase or simplify signatures.**
 
 ### 3.1. `[header_file_1.h]`
 
@@ -252,13 +276,17 @@ to consider only the changes since that commit.
 EOF
 )
 
-
-
+ai::config::r_prompt_preamble
+PROMPT="${RVAL}${PROMPT}"
 ai_api_toc()
 {
-   exekutor ${AI} -- ${OPTION_SILENT} \
-                     --stream "${OPTION_STREAM:-off}" \
-                     ${AI_FLAGS} \
+   local r_stream_flags
+
+   ai::config::r_stream_flags "${AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
+   r_stream_flags="${RVAL}"
+
+   exekutor ${AI} ${AI_FLAGS} \
+                     ${r_stream_flags} \
                      "$*"$'\n'"${PROMPT}"
 }
 

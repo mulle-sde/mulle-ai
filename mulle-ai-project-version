@@ -3,7 +3,7 @@
 # shellcheck shell=bash
 #
 #
-#  mulle-project-ai-project-version.sh
+#  mulle-ai-project-version.sh
 #
 #  Copyright (c) 2025 nat
 #  All rights reserved.
@@ -36,7 +36,7 @@
 #  POSSIBILITY OF SUCH DAMAGE.
 #
 
-[ "${TRACE}" = 'YES' -o "${MULLE_PROJECT_AI_PROJECT_VERSION_TRACE}" = 'YES' ] && set -x  && : "$0" "$@"
+[ "${TRACE}" = 'YES' -o "${MULLE_AI_PROJECT_VERSION_TRACE}" = 'YES' ] && set -x  && : "$0" "$@"
 
 ### >> START OF mulle-boot.sh >>
 ### << END OF mulle-boot.sh <<
@@ -50,6 +50,14 @@ MULLE_EXECUTABLE_VERSION="0.0.0"
 ### >> START OF mulle-bashfunctions-embed.sh >>
 ### << END OF mulle-bashfunctions-embed.sh <<
 
+if [ -z "${MULLE_AI_LIBEXEC_DIR}" ]
+then
+   r_get_libexec_dir "${MULLE_EXECUTABLE}" "mulle-ai" "mulle-ai-config.sh"
+   MULLE_AI_LIBEXEC_DIR="${RVAL}"
+fi
+
+. "${MULLE_AI_LIBEXEC_DIR}/mulle-ai-config.sh" || exit 1
+
 print_flags()
 {
    options_technical_flags_usage \
@@ -57,8 +65,7 @@ print_flags()
 }
 
 
-AI="github-copilot"
-AI_FLAGS="--allow-all-tools --no-color --effort medium --model gpt-5-mini -p"
+ai::config::setup "medium"
 
 
 usage()
@@ -67,7 +74,7 @@ usage()
 
    cat <<EOF >&2
 Usage:
-   mulle-project-ai-project-version [flags] <stage> [additional text]
+   mulle-ai-project-version [flags] <stage> [additional text]
 
    Use AI to bump the version number of a project under mulle-project-version
    control. Run mulle-project-version first to ensure setup is correct.
@@ -187,10 +194,18 @@ main()
    
    r_generate_ai_prompt "${PROMPT_TEXT}" "$@"
    prompt="${RVAL}"
+
+   ai::config::r_prompt_preamble
+   prompt="${RVAL}${prompt}"
    
    case "`mulle-project-version diff`" in
       'none')
-         exekutor "${AI}" -- ${AI_FLAGS} "${prompt}"
+         local r_stream_flags
+
+         ai::config::r_stream_flags "${AI_PROVIDER}" "" ""
+         r_stream_flags="${RVAL}"
+
+         exekutor "${AI}" ${AI_FLAGS} ${r_stream_flags} "${prompt}"
       ;;
 
       *)

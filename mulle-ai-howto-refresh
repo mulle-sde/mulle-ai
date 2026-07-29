@@ -1,0 +1,545 @@
+#! /usr/bin/env mulle-bash
+#! MULLE_BASHFUNCTIONS_VERSION=6.7.0
+# shellcheck shell=bash
+#
+#
+#  mulle-ai-howto-refresh
+#
+#  Copyright (c) 2026 nat
+#  All rights reserved.
+#
+#
+#  Redistribution and use in source and binary forms, with or without
+#  modification, are permitted provided that the following conditions are met:
+#
+#  Redistributions of source code must retain the above copyright notice, this
+#  list of conditions and the following disclaimer.
+#
+#  Redistributions in binary form must reproduce the above copyright notice,
+#  this list of conditions and the following disclaimer in the documentation
+#  and/or other materials provided with the distribution.
+#
+#  Neither the name of <ORGANIZATION> nor the names of its contributors
+#  may be used to endorse or promote products derived from this software
+#  without specific prior written permission.
+#
+#  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+#  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+#  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+#  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+#  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+#  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+#  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+#  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+#  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+#  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+#  POSSIBILITY OF SUCH DAMAGE.
+#
+
+[ "${TRACE}" = 'YES' -o "${MULLE_AI_HOWTO_REFRESH_TRACE}" = 'YES' ] && set -x  && : "$0" "$@"
+
+### >> START OF mulle-boot.sh >>
+### << END OF mulle-boot.sh <<
+
+#
+# Versioning of this script
+#
+MULLE_EXECUTABLE_VERSION="0.0.0"
+
+
+### >> START OF mulle-bashfunctions-embed.sh >>
+### << END OF mulle-bashfunctions-embed.sh <<
+
+
+print_flags()
+{
+   echo "   -f                : overwrite/update existing output bundles (default)"
+   echo "   -m <file>         : manifest file with bundle specs"
+   echo "   -o <dir>          : write output to <dir> instead of PROJECT_ASSET_DIR/asset"
+   echo "   -r <roles>        : roles for first-time generation, e.g. \"coder verifier debugger\""
+   echo "   -t <topic>        : add a topic for first-time generation (repeatable)"
+   echo "   --manifest <file> : same as -m"
+   echo "   --model <model>   : override AI model, e.g. \"opencode-go/deepseek-v4-pro\""
+   echo "   --no-force        : do not pass -f to mulle-ai-howto-bundle"
+   echo "   --output-dir <dir> : same as -o"
+   echo "   --print-plan      : print mulle-ai-howto-bundle commands instead of running them"
+   echo "   --roles <roles>   : same as -r"
+   echo "   --topic <topic>   : same as -t"
+
+   options_technical_flags_usage \
+                "                 : "
+}
+
+
+usage()
+{
+   [ $# -ne 0 ] && log_error "$*"
+
+   cat <<EOF >&2
+Usage:
+   mulle-ai-howto-refresh [flags]
+
+   Refresh all existing howto bundles for a library, or bootstrap first-time
+   bundles from a manifest or a conservative default topic/role setup.
+
+   Discovery order:
+
+   1. existing bundles under <source-asset-dir>/howto/<role>/<topic>/
+   2. bundle manifest, if present
+   3. explicit --topic / --roles arguments
+   4. fallback: derive one default topic from the project directory name and
+      generate for common high-signal roles
+
+   The output asset root defaults to:
+      \$PROJECT_ASSET_DIR
+   or, if that is unset:
+      asset
+
+   The canonical source asset root is:
+      asset
+   if it exists, otherwise the chosen output root.
+
+   Default manifest lookup:
+      .mulle/etc/project/howto-bundles
+      .mulle/share/project/howto-bundles
+
+   Manifest format (one bundle per line):
+      role topic [file ...]
+
+   Example:
+      coder mulle-animation index patterns quirks logging
+      coder mulle-layer index patterns quirks
+      verifier mulle-animation
+      debugger mulle-animation
+
+   Examples:
+      mulle-ai-howto-refresh
+      mulle-ai-howto-refresh -o generated-asset
+      mulle-ai-howto-refresh --topic mulle-foo
+      mulle-ai-howto-refresh --topic mulle-foo --roles "coder verifier debugger"
+      mulle-ai-howto-refresh --manifest .mulle/etc/project/howto-bundles --print-plan
+
+Flags:
+EOF
+   print_flags | LC_ALL=C sort >&2
+
+   exit 1
+}
+
+
+r_validate_name()
+{
+   case "$2" in
+      *[!A-Za-z0-9_-]*|'')
+         fail "invalid ${1} \"$2\""
+      ;;
+   esac
+}
+
+
+r_normalize_output_dir()
+{
+   local output_dir="$1"
+
+   [ -n "${output_dir}" ] || fail "empty output directory"
+
+   while [ "${output_dir#./}" != "${output_dir}" ]
+   do
+      output_dir="${output_dir#./}"
+   done
+
+   while [ "${output_dir%/}" != "${output_dir}" ]
+   do
+      output_dir="${output_dir%/}"
+   done
+
+   [ -n "${output_dir}" ] || fail "invalid output directory"
+
+   RVAL="${output_dir}"
+}
+
+
+r_normalize_roles()
+{
+   local input="$1"
+   local role
+   local text=""
+
+   input="${input//,/ }"
+
+   for role in ${input}
+   do
+      r_validate_name "role" "${role}"
+      text="${text}${text:+ }${role}"
+   done
+
+   [ -n "${text}" ] || fail "no roles specified"
+
+   RVAL="${text}"
+}
+
+
+r_normalize_topic()
+{
+   local topic="$1"
+
+   r_validate_name "topic" "${topic}"
+   RVAL="${topic}"
+}
+
+
+r_default_file_stems_for_role()
+{
+   case "$1" in
+      verifier)
+         RVAL="index quirks coverage"
+      ;;
+
+      *)
+         RVAL="index patterns quirks"
+      ;;
+   esac
+}
+
+
+r_merge_stems()
+{
+   local a="$1"
+   local b="$2"
+   local stem
+   local text=""
+
+   for stem in ${a} ${b}
+   do
+      [ -n "${stem}" ] || continue
+      case " ${text} " in
+         *" ${stem} "*)
+         ;;
+         *)
+            text="${text}${text:+ }${stem}"
+         ;;
+      esac
+   done
+
+   RVAL="${text}"
+}
+
+
+declare -A SPECS
+
+
+add_spec()
+{
+   local role="$1"
+   local topic="$2"
+   local stems="$3"
+   local key="${role}:${topic}"
+
+   r_validate_name "role" "${role}"
+   r_validate_name "topic" "${topic}"
+
+   if [ -n "${stems}" ]
+   then
+      r_merge_stems "${SPECS[${key}]}" "${stems}"
+      SPECS["${key}"]="${RVAL}"
+   else
+      : "${SPECS[${key}]:=}"
+   fi
+}
+
+
+r_find_bundle_tool()
+{
+   local tool_dir
+   local tool
+
+   tool_dir="$(dirname -- "$0")"
+   tool="${tool_dir}/mulle-ai-howto-bundle"
+
+   if [ -x "${tool}" ]
+   then
+      RVAL="${tool}"
+      return
+   fi
+
+   RVAL="mulle-ai-howto-bundle"
+}
+
+
+r_default_topic_from_project()
+{
+   local name
+
+   name="${PWD##*/}"
+   name="$(printf "%s\n" "${name}" \
+      | sed -E 's/([A-Z]+)([A-Z][a-z])/\1-\2/g; s/([a-z0-9])([A-Z])/\1-\2/g' \
+      | tr '[:upper:]' '[:lower:]')"
+
+   [ -n "${name}" ] || fail "could not derive default topic from project name"
+
+   RVAL="${name}"
+}
+
+
+add_existing_bundles()
+{
+   local source_asset_dir="$1"
+   local dir
+   local role
+   local topic
+   local stems
+
+   [ -d "${source_asset_dir}/howto" ] || return 0
+
+   while IFS= read -r dir
+   do
+      role="${dir#${source_asset_dir}/howto/}"
+      role="${role%%/*}"
+      topic="${dir##*/}"
+      stems="$(find "${dir}" -maxdepth 1 -type f -name '*.md' \
+                  | sed -e 's/.*\///' -e 's/\.md$//' \
+                  | LC_ALL=C sort \
+                  | tr '\n' ' ' \
+                  | sed 's/ $//')"
+      add_spec "${role}" "${topic}" "${stems}"
+   done < <(find "${source_asset_dir}/howto" -mindepth 2 -maxdepth 2 -type d | LC_ALL=C sort)
+}
+
+
+read_manifest()
+{
+   local manifest="$1"
+   local line
+   local role
+   local topic
+   local stems
+   local stem
+   local normalized=""
+
+   [ -f "${manifest}" ] || return 0
+
+   while IFS= read -r line || [ -n "${line}" ]
+   do
+      line="${line%%#*}"
+      set -- ${line}
+
+      [ $# -eq 0 ] && continue
+      [ $# -lt 2 ] && fail "manifest \"${manifest}\": line needs at least role and topic"
+
+      role="$1"
+      topic="$2"
+      shift 2
+
+      normalized=""
+      for stem in "$@"
+      do
+         stem="${stem%.md}"
+         r_validate_name "file" "${stem}"
+         normalized="${normalized}${normalized:+ }${stem}"
+      done
+
+      add_spec "${role}" "${topic}" "${normalized}"
+   done < "${manifest}"
+}
+
+
+add_explicit_topics()
+{
+   local topics="$1"
+   local roles="$2"
+   local topic
+   local role
+
+   [ -n "${topics}" ] || return 0
+
+   for topic in ${topics}
+   do
+      for role in ${roles}
+      do
+         add_spec "${role}" "${topic}" ""
+      done
+   done
+}
+
+
+print_plan_or_run()
+{
+   local bundle_tool="$1"
+   local output_dir="$2"
+   local force="$3"
+   local key
+   local role
+   local topic
+   local stems
+   local cmd=()
+
+   while IFS= read -r key
+   do
+      role="${key%%:*}"
+      topic="${key#*:}"
+      stems="${SPECS[${key}]}"
+
+      cmd=( "${bundle_tool}" ${MULLE_TECHNICAL_FLAGS} -o "${output_dir}" )
+      [ "${force}" = 'YES' ] && cmd+=( -f )
+      cmd+=( "${role}" "${topic}" )
+
+      if [ -n "${stems}" ]
+      then
+         for stem in ${stems}
+         do
+            cmd+=( "${stem}" )
+         done
+      fi
+
+      if [ "${OPTION_PRINT_PLAN}" = 'YES' ]
+      then
+         printf "%q" "${cmd[0]}"
+         printf " %q" "${cmd[@]:1}"
+         printf "\n"
+      else
+         exekutor "${cmd[@]}"
+      fi
+   done < <(printf "%s\n" "${!SPECS[@]}" | LC_ALL=C sort)
+}
+
+
+main()
+{
+   local OPTION_OUTPUT_DIR="${PROJECT_ASSET_DIR:-asset}"
+   local OPTION_FORCE='YES'
+   local OPTION_PRINT_PLAN='NO'
+   local OPTION_ROLES="coder verifier debugger"
+   local OPTION_TOPICS=""
+   local OPTION_MANIFEST=""
+   local OPTION_MODEL=""
+   local source_asset_dir
+   local bundle_tool
+
+   while [ $# -ne 0 ]
+   do
+      if options_technical_flags "$1"
+      then
+         shift
+         continue
+      fi
+
+      case "$1" in
+         -f|--force)
+            OPTION_FORCE='YES'
+         ;;
+
+         --no-force)
+            OPTION_FORCE='NO'
+         ;;
+
+         -o|--output-dir)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            OPTION_OUTPUT_DIR="$1"
+         ;;
+
+         -t|--topic)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            r_normalize_topic "$1"
+            OPTION_TOPICS="${OPTION_TOPICS}${OPTION_TOPICS:+ }${RVAL}"
+         ;;
+
+         -r|--roles)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            r_normalize_roles "$1"
+            OPTION_ROLES="${RVAL}"
+         ;;
+
+         -m|--manifest)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            OPTION_MANIFEST="$1"
+         ;;
+
+         --print-plan)
+            OPTION_PRINT_PLAN='YES'
+         ;;
+
+         --model)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            OPTION_MODEL="$1"
+         ;;
+
+         -h*|--help|help)
+            usage
+         ;;
+
+         --version)
+            printf "%s\n" "${MULLE_EXECUTABLE_VERSION}"
+            exit 0
+         ;;
+
+         --)
+            shift
+            break
+         ;;
+
+         -*)
+            usage "Unknown flag \"$1\""
+         ;;
+
+         *)
+            usage "Unexpected argument \"$1\""
+         ;;
+      esac
+
+      shift
+   done
+
+   options_setup_trace "${MULLE_TRACE}" && set -x
+
+   [ -d ".git" ] || fail "No git repo here"
+   [ -d ".graveyard" ] && fail "There is still a .graveyard here, you must delete it manually. Inspect it before losing data"
+
+   r_normalize_output_dir "${OPTION_OUTPUT_DIR}"
+   OPTION_OUTPUT_DIR="${RVAL}"
+
+   if [ -d "asset" ]
+   then
+      source_asset_dir="asset"
+   else
+      source_asset_dir="${OPTION_OUTPUT_DIR}"
+   fi
+
+   add_existing_bundles "${source_asset_dir}"
+
+   if [ -n "${OPTION_MANIFEST}" ]
+   then
+      [ -f "${OPTION_MANIFEST}" ] || fail "manifest \"${OPTION_MANIFEST}\" not found"
+      read_manifest "${OPTION_MANIFEST}"
+   else
+      read_manifest ".mulle/etc/project/howto-bundles"
+      read_manifest ".mulle/share/project/howto-bundles"
+   fi
+
+   add_explicit_topics "${OPTION_TOPICS}" "${OPTION_ROLES}"
+
+   if [ ${#SPECS[@]} -eq 0 ]
+   then
+      r_default_topic_from_project
+      OPTION_TOPICS="${RVAL}"
+      add_explicit_topics "${OPTION_TOPICS}" "${OPTION_ROLES}"
+   fi
+
+   r_find_bundle_tool
+   bundle_tool="${RVAL}"
+
+   if [ -n "${OPTION_MODEL}" ]
+   then
+      MULLE_AI_MODEL="${OPTION_MODEL}"
+      export MULLE_AI_MODEL
+   fi
+
+   print_plan_or_run "${bundle_tool}" "${OPTION_OUTPUT_DIR}" "${OPTION_FORCE}"
+}
+
+
+main "$@"

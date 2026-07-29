@@ -152,51 +152,41 @@ main()
    [ $# -eq 0 ] || shift
    libexecdirname="${1:-libexec}"
    [ $# -eq 0 ] || shift
-
-   if [ -z "${prefix}" -o "${prefix}" = "--help" ] || [ -z "${mode}" ]
-   then
-      installer_fail "usage: installer [prefix] [mode] [libexecdirname]"
-   fi
+    if [ -z "${prefix}" -o "${prefix}" = "--help" ] || [ -z "${mode}" ]
+    then
+       installer_fail "usage: installer [prefix] [mode] [libexecdirname]"
+    fi
 
    r_installer_install_prefix "${prefix}"
    prefix="${RVAL}"
 
    bin="${prefix}/bin"
-   share="${prefix}/share/mulle-project"
-   libexec="${prefix}/${libexecdirname}/mulle-project"
+    share="${prefix}/share/mulle-ai"
+    libexec="${prefix}/${libexecdirname}/mulle-ai"
 
    mkdir -p "${bin}" || installer_fail "could not create ${bin}"
    mkdir -p "${share}" || installer_fail "could not create ${share}"
    mkdir -p "${libexec}" || installer_fail "could not create ${libexec}"
+    for i in mulle-ai*
+    do
+       if [ -x "${i}" ]
+       then
+          install -m "${mode}" "$i" "${bin}/$i" || exit 1
+          printf "install: ${C_MAGENTA}${C_BOLD}%s${C_RESET}\n" "${bin}/$i" >&2
+       fi
+    done
 
-   for i in mulle-project-*
-   do
-      case "${i}" in
-         *.png)
-         # windows...
-         continue
-         ;;
-      esac
-
-      if [ -x "${i}" ]
-      then
-         install -m "${mode}" "$i" "${bin}/$i" || exit 1
-         printf "install: ${C_MAGENTA}${C_BOLD}%s${C_RESET}\n" "${bin}/$i" >&2
-      fi
-   done
-
-   for i in src/mulle*.sh
+   for i in src/mulle-ai-*.sh
    do
       mkdir -p "${libexec}" 2> /dev/null
       install ${VERBOSE} -m "644" "${i}" "${libexec}" || exit 1
    done
 
-   for i in *.template mulle-*.png
-   do
-      mkdir -p "${share}" 2> /dev/null
-      install ${VERBOSE} -m "644" "${i}" "${share}" || exit 1
-   done
+    for i in README.md
+    do
+       mkdir -p "${share}" 2> /dev/null
+       install ${VERBOSE} -m "644" "${i}" "${share}" || exit 1
+    done
 }
 
 main "$@"
-

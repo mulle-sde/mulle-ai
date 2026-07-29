@@ -1,12 +1,12 @@
 {
    project =
    {
-      description="🤷🏾‍♀️ Manage project versions and releases";
+      description="AI helpers for repository workflows";
       domain="github";
-      name="mulle-project";
+      name="mulle-ai";
       username="mulle-nat";
-      reponame="mulle-project";
-      homepage="https://github.com/mulle-nat/mulle-project";
+      reponame="mulle-ai";
+      homepage="https://github.com/mulle-nat/mulle-ai";
       license="BSD-3-Clause";
       version="4.3.0"
    };
