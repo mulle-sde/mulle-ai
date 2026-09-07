@@ -214,10 +214,10 @@ ai_add_untracked()
 {
    local r_stream_flags
 
-   ai::config::r_stream_flags "${AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
+   ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
    r_stream_flags="${RVAL}"
 
-   exekutor ${AI} ${AI_FLAGS} \
+   exekutor ${MULLE_AI} ${MULLE_AI_FLAGS} \
                      ${r_stream_flags} \
                      "$*"$'\n'"${PROMPT}"
 }

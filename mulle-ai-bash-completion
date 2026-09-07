@@ -251,9 +251,9 @@ a pleasure to use interactively.
    ai::config::r_prompt_preamble
    local _preamble="${RVAL}"
 
-   exekutor ${AI} ${AI_FLAGS} \
+   exekutor ${MULLE_AI} ${MULLE_AI_FLAGS} \
                               ${r_stream_flags} \
-                              "$*"$'\n'"${_preamble}${PROMPT}"
+                              "${_preamble}${PROMPT}"
 }
 
 
@@ -322,7 +322,7 @@ main()
       fail "${project_name} not found"
    fi
 
-   ai_update "${OPTION_PROJECT_NAME}" "${OPTION_IF_EXISTS}"
+   ai_update "${project_name}" "${OPTION_IF_EXISTS}"
 }
 
 main "$@"

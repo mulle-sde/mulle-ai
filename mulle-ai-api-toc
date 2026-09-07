@@ -82,7 +82,7 @@ usage()
 Usage:
    mulle-ai-api-toc [flags]
 
-   Create an \`asset/dox/TOC.md\` file that gives an AI a quick overview
+   Create an \`asset/dox/api/toc/index.md\` file that gives an AI a quick overview
    over the API without overloading the context.
 
    A per project prompt is read from
@@ -103,11 +103,11 @@ PROMPT=$(cat <<'EOF'
 You are an AI assistant that helps other AIs find the information they need
 without overloading their awareness with excessive text length:
 
-# HOWTO: Write a TOC.md
+# HOWTO: Write an api/toc/index.md
 
-You will write a `asset/dox/TOC.md` file for an individual project.
+You will write a `asset/dox/api/toc/index.md` file for an individual project.
 
-The target audience for the final `asset/dox/TOC.md` is an AI assistant
+The target audience for the final `asset/dox/api/toc/index.md` is an AI assistant
 (yourself).
 The goal is to create a self-contained guide for each library that enables an
 AI to understand its capabilities, API, and intended usage patterns without
@@ -123,7 +123,7 @@ Read `mulle-sde help`
 
 ## Primary Information Sources
 
-To construct an good and detailed enough `TOC.md`, consult the following
+To construct an good and detailed enough `index.md`, consult the following
 resources in order of priority:
 
 1.  **Public Header Files (`.h`):** This is the absolute source of truth for the public API, including data structures, function signatures, and inline documentation.
@@ -135,7 +135,7 @@ resources in order of priority:
 ## CRITICAL: Signature accuracy
 
 **Every function signature, struct definition, and type name you write in the
-TOC.md MUST be copied verbatim from the actual header files.** Do not write
+index.md MUST be copied verbatim from the actual header files.** Do not write
 signatures from memory or by analogy with other frameworks. Even when names
 look similar to well-known APIs, this library may use different parameter
 types, parameter order, or naming conventions.
@@ -167,9 +167,9 @@ For example:
 
 ---
 
-## `TOC.md` Template
+## `index.md` Template
 
-Below is the template to be used for each projects `asset/dox/TOC.md` file.
+Below is the template to be used for each projects `asset/dox/api/toc/index.md` file.
 
 ---
 
@@ -270,7 +270,7 @@ which is: Use 3-space indent, Allman braces, aligned declarations, and C89 var r
 
 ## 8. Shortcut
 
-If a TOC.md already exists. Figure out when it was committed. Then you need
+If a index.md already exists. Figure out when it was committed. Then you need
 to consider only the changes since that commit.
 
 EOF
@@ -282,10 +282,10 @@ ai_api_toc()
 {
    local r_stream_flags
 
-   ai::config::r_stream_flags "${AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
+   ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
    r_stream_flags="${RVAL}"
 
-   exekutor ${AI} ${AI_FLAGS} \
+   exekutor ${MULLE_AI} ${MULLE_AI_FLAGS} \
                      ${r_stream_flags} \
                      "$*"$'\n'"${PROMPT}"
 }
@@ -368,7 +368,7 @@ main()
       OPTION_SILENT=
    fi
 
-   r_mkdir_parent_if_missing "asset/dox/TOC.md"
+   r_mkdir_parent_if_missing "asset/dox/api/toc/index.md"
    ai_api_toc
 
    # its easier to get the AI to write the file, then deal with the verbosity
@@ -378,7 +378,7 @@ main()
    # then
    #    fail "No response"
    # fi
-   # redirect_exekutor "asset/dox/TOC.md"  printf "%s\n" "${text}"
+   # redirect_exekutor "asset/dox/api/toc/index.md"  printf "%s\n" "${text}"
 }
 
 main "$@"

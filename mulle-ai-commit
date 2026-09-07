@@ -60,13 +60,14 @@ fi
 
 print_flags()
 {
-   echo "   -f           : force commit only staged files"
-   echo "   -b, --batch  : commit automatically without user approval (non-interactive)"
-   echo "   -u, --update : run 'git add -u' before generating commit message"
-   echo "   --no-commit  : show generated commit message but don't commit"
-   echo "   --kiro-cli   : use AWS kiro-cli instead (a bit more clumsy)"
+   printf "   -f                      : force commit only staged files\n"
+   printf "   -b, --batch             : commit automatically without user approval\n"
+   printf "   -u, --update            : run 'git add -u' before generating commit\n"
+   printf "   --no-commit             : show generated commit message but don't commit\n"
+   printf "   --kiro-cli              : use AWS kiro-cli instead\n"
+   ai::config::print_flags_usage
    options_technical_flags_usage \
-                "        : "
+                "                   : "
 }
 
 
@@ -81,7 +82,7 @@ Usage:
    mulle-ai-commit [flags] [additional text]
 
    Use AI to generate a commit message for currently staged changes.
-   Calls ${AI%%\ *} with a specialized prompt that analyzes staged
+   Calls ${MULLE_AI%%\ *} with a specialized prompt that analyzes staged
    files and creates a commit message suitable for release notes.
 
    The AI will:
@@ -94,6 +95,7 @@ Usage:
 Flags:
 EOF
    print_flags | LC_ALL=C sort >&2
+   ai::config::print_env_usage >&2
 
    exit 1
 }
@@ -236,10 +238,10 @@ r_call_ai_for_commit_message()
 
    local r_stream_flags
 
-   ai::config::r_stream_flags "${AI_PROVIDER}" "" ""
+   ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "" ""
    r_stream_flags="${RVAL}"
 
-   raw_output=$(rexekutor ${AI} ${AI_FLAGS} ${r_stream_flags} "${prompt}" 2> "${stderr_file}")
+   raw_output=$(rexekutor ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "${prompt}" 2> "${stderr_file}")
    commit_msg=$(printf "%s\n" "${raw_output}" | sed -n '/^---------/,/^---------/p' | sed '1d;$d')
 
    RVAL="${commit_msg}"
@@ -353,6 +355,9 @@ main()
    local OPTION_AMEND='NO'
    local MULLE_FLAG_MAGNUM_FORCE='NO'
 
+   local select_filter
+   local answer
+
    while [ $# -ne 0 ]
    do
       if options_technical_flags "$1"
@@ -376,22 +381,22 @@ main()
          ;;
 
          --kiro-cli)
-            AI="aws-kiro"
-            AI_FLAGS="chat --no-interactive --wrap never --trust-all-tools"
+            MULLE_AI="aws-kiro"
+            MULLE_AI_FLAGS="chat --no-interactive --wrap never --trust-all-tools"
          ;;
 
          --ai)
             [ $# -eq 1 ] && usage "missing parameter for \"$1\""
             shift
 
-            AI="$1"
+            MULLE_AI="$1"
          ;;
 
          --ai-flags)
             [ $# -eq 1 ] && usage "missing parameter for \"$1\""
             shift
 
-            AI_FLAGS="$1"
+            MULLE_AI_FLAGS="$1"
          ;;
 
          -u|--update)
@@ -408,6 +413,34 @@ main()
 
          --no-commit)
             OPTION_NO_COMMIT='YES'
+         ;;
+
+         --select-model)
+            if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]
+            then
+               shift
+               select_filter="$1"
+            fi
+
+            ai::config::r_select_model "${select_filter}"
+            MULLE_AI_MODEL="${RVAL}"
+            ai::config::setup "medium"
+         ;;
+
+         --model)
+            [ $# -eq 1 ] && usage "missing parameter for \"$1\""
+            shift
+
+            MULLE_AI_MODEL="$1"
+            ai::config::setup "medium"
+         ;;
+
+         --provider)
+            [ $# -eq 1 ] && usage "missing parameter for \"$1\""
+            shift
+
+            MULLE_AI_PROVIDER="$1"
+            ai::config::setup "medium"
          ;;
 
          -*)
@@ -493,8 +526,6 @@ main()
       do
          printf "%s\n" "${commit_msg}"
          printf "\n"
-
-         local answer
 
          read -p "Commit with this message? [y]es/[a]mend/[n]o/[e]dit/[r]etry/[s]tatus/[l]og/[d]iff/[b]ash: " answer
 

@@ -635,13 +635,13 @@ ai_howto_bundle()
 
    local r_stream_flags
 
-   ai::config::r_stream_flags "${AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
+   ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
    r_stream_flags="${RVAL}"
 
    ai::config::r_prompt_preamble
    local _preamble="${RVAL}"
 
-   exekutor ${AI} ${AI_FLAGS} \
+   exekutor ${MULLE_AI} ${MULLE_AI_FLAGS} \
                      ${r_stream_flags} \
                      "$*"$'\n'"${_preamble}${prompt}"
 }

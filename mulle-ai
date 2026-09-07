@@ -46,13 +46,22 @@
 #
 MULLE_EXECUTABLE_VERSION="0.0.1"
 
-AI_PROVIDER_DEFAULT='openrouter'
-OPENROUTER_MODEL_DEFAULT='x-ai/grok-code-fast-1'
-OLLAMA_MODEL_DEFAULT='gemma3:4b'
-OLLAMA_URL_DEFAULT='http://localhost:11434'
+# MULLE_AI_URL_DEFAULT is Ollama-specific and not part of the shared config.
+# The provider and model defaults now come from mulle-ai-config.sh (sourced
+# below), so that mulle-ai and the other mulle-ai-* tools agree on the same
+# backend (currently "opencode" by default).
+MULLE_AI_URL_DEFAULT='http://localhost:11434'
 
 ### >> START OF mulle-bashfunctions-embed.sh >>
 ### << END OF mulle-bashfunctions-embed.sh <<
+
+if [ -z "${MULLE_AI_LIBEXEC_DIR}" ]
+then
+   r_get_libexec_dir "${MULLE_EXECUTABLE}" "mulle-ai" "mulle-ai-config.sh"
+   MULLE_AI_LIBEXEC_DIR="${RVAL}"
+fi
+
+. "${MULLE_AI_LIBEXEC_DIR}/mulle-ai-config.sh" || exit 1
 
 print_flags()
 {
@@ -70,27 +79,43 @@ usage()
 Usage:
    ${MULLE_USAGE_NAME} [flags] <script> [<outfile>]
 
-   Send a prompt to OpenRouter or a local Ollama model, using script source to
-   construct prompts for completion.
+   Send a prompt to an AI backend, using script source to construct prompts
+   for completion. The backend defaults to the shared mulle-ai configuration
+   (currently the "opencode" CLI); OpenRouter and a local Ollama server are
+   also supported (see --provider).
 
 Flags:
 EOF
    print_flags | LC_ALL=C sort >&2
 
-   cat <<EOF >&2
+   local _p _m _u
 
-Environment:
-   AI_PROVIDER             : AI backend to use (openrouter|local)
-                              (default: openrouter)
-   OPENROUTER_KEY          : OpenRouter API key (required for openrouter)
-   OPENROUTER_MODEL        : OpenRouter model to use
-                              (default: x-ai/grok-code-fast-1)
-   OLLAMA_MODEL            : local Ollama model to use
-                              (default: gemma3:4b)
-   OLLAMA_URL              : local Ollama API base URL
-                              (default: http://localhost:11434)
+   _p=""
+   if [ ! -z "${MULLE_AI_PROVIDER}" ] \
+      && [ "${MULLE_AI_PROVIDER}" != "${MULLE_AI_PROVIDER_DEFAULT}" ]
+   then
+      _p=" (${MULLE_AI_PROVIDER})"
+   fi
+   _m=""
+   if [ ! -z "${MULLE_AI_MODEL}" ] \
+      && [ "${MULLE_AI_MODEL}" != "${MULLE_AI_MODEL_DEFAULT}" ]
+   then
+      _m=" (${MULLE_AI_MODEL})"
+   fi
+   _u=""
+   if [ ! -z "${MULLE_AI_URL}" ] \
+      && [ "${MULLE_AI_URL}" != "${MULLE_AI_URL_DEFAULT}" ]
+   then
+      _u=" (${MULLE_AI_URL})"
+   fi
 
-EOF
+   printf "\n" >&2
+   printf "Environment:\n" >&2
+   printf "   MULLE_AI_PROVIDER       : AI backend to use%s\n" "${_p}" >&2
+   printf "   MULLE_AI_MODEL          : AI model to use%s\n" "${_m}" >&2
+   printf "   MULLE_AI_URL            : local provider API base URL%s\n" "${_u}" >&2
+   printf "   OPENROUTER_KEY          : openrouter provider API key\n" >&2
+   printf "\n" >&2
    exit 1
 }
 
@@ -98,19 +123,19 @@ EOF
 print_flags()
 {
    cat <<EOF
-   -a --attach <arg>               : attach a text or image file (repeatable)
+   -a --attach <arg>               : attach a text or image file, repeatable
    -f --force                      : force operation
    -h --help                       : show usage
    -o --output <arg>               : specify output file
    --allow-empty                   : an empty response is OK
-   --local                         : use local Ollama API
+   --local                         : shortcut for --provider local
    --no-src                        : omit script source files
-   --ollama-model <arg>            : set local Ollama model
-   --ollama-url <arg>              : set local Ollama API base URL
-   --openrouter                    : use OpenRouter API
+   --model <arg>                   : set AI model (${MULLE_AI_MODEL:-${MULLE_AI_MODEL_DEFAULT}})
+   --openrouter                    : shortcut for --provider openrouter
    --openrouter-key <arg>          : set OpenRouter API key
-   --openrouter-model <arg>        : set OpenRouter AI model
-   --provider <arg>                : set AI provider (openrouter|local)
+   --provider <arg>                : set AI provider [opencode|openrouter|local] (${MULLE_AI_PROVIDER:-${MULLE_AI_PROVIDER_DEFAULT}})
+   --select-model [filter]         : interactively select a model
+   --url <arg>                     : set API base URL, for the local provider
    --prompt <arg>                  : set prompt file name
    --prompt-aux <arg>              : set auxiliary prompt file
    --prompt-dir <arg>              : set prompt directory/plugin
@@ -120,13 +145,13 @@ print_flags()
    --prompt-output-suffix <arg>    : set output file suffix
    --reference-attach              : reference text attachments without inlining bodies
    --search-path <arg>             : set search path for prompt files
-    --script <arg>                  : set script file name
-    --type <arg>                    : set prompt type/plugin
-    --version                       : show version
+   --script <arg>                  : set script file name
+   --type <arg>                    : set prompt type/plugin
+   --version                       : show version
 EOF
 
    options_technical_flags_usage \
-                "                         : "
+                "                           : "
 }
 
 
@@ -154,6 +179,12 @@ r_input_limit()
        ;;
 
        gemma3:*|gemma:*)
+          RVAL=$((128000))
+       ;;
+
+       *)
+          # conservative default context window for unknown/CLI-provided
+          # models (the CLI providers manage their own context anyway)
           RVAL=$((128000))
        ;;
     esac
@@ -676,20 +707,22 @@ call_ai()
 
    case "${provider}" in
       'openrouter')
-         call_openrouter "${OPENROUTER_MODEL}" \
+         call_openrouter "${ai_model}" \
                          "${attachments}" \
                          "${prompt}"
       ;;
 
       'local')
-         call_ollama "${OLLAMA_URL}" \
-                     "${OLLAMA_MODEL}" \
+         call_ollama "${MULLE_AI_URL}" \
+                     "${ai_model}" \
                      "${attachments}" \
                      "${prompt}"
       ;;
 
       *)
-         fail "Unsupported AI provider \"${provider}\""
+         call_cli_provider "${provider}" \
+                           "${attachments}" \
+                           "${prompt}"
       ;;
    esac
 }
@@ -1010,6 +1043,44 @@ r_encoded_image_attachments_json()
 }
 
 
+#
+# call_cli_provider <provider> <attachments> <prompt...>
+#
+# Dispatch to an external AI CLI (opencode, github-copilot, kiro-cli, ...)
+# configured by mulle-ai-config.sh. ai::config::setup must have run already
+# (it does, in main's provider case), so MULLE_AI and MULLE_AI_FLAGS are set.
+# Image attachments are not inlined for CLI providers; the prompt text is
+# passed as the final positional argument, mirroring mulle-ai-commit.
+#
+call_cli_provider()
+{
+   log_entry "call_cli_provider" "$@"
+
+   local provider="$1"
+   local attachments="$2"
+   shift 2
+   local prompt="$*"
+
+   local r_stream_flags
+   local result
+
+   [ -z "${MULLE_AI}" ] && fail "No CLI configured for provider \"${provider}\""
+
+   ai::config::r_stream_flags "${provider}" "" ""
+   r_stream_flags="${RVAL}"
+
+   result="$(rexekutor ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "${prompt}")" || return 1
+
+   if [ -z "${result}" ]
+   then
+      log_error "Warning: ${provider} returned empty string"
+      return 1
+   fi
+
+   printf "%s\n" "${result}"
+}
+
+
 call_openrouter()
 {
    log_entry "call_openrouter" "$@"
@@ -1128,7 +1199,7 @@ call_ollama()
    shift 3
    local prompt="$*"
 
-   [ -z "${ollama_url}" ] && ollama_url="${OLLAMA_URL_DEFAULT}"
+   [ -z "${ollama_url}" ] && ollama_url="${MULLE_AI_URL_DEFAULT}"
 
    local json
    local images_json
@@ -1234,7 +1305,7 @@ main()
    local search_path="."
    local output='DEFAULT'
    local attachments
-   local ai_provider="${AI_PROVIDER:-${AI_PROVIDER_DEFAULT}}"
+   local ai_provider="${MULLE_AI_PROVIDER:-${MULLE_AI_PROVIDER_DEFAULT}}"
    local ai_model
    local ai_label
    local input_label='MAIN_SCRIPT'
@@ -1263,6 +1334,8 @@ main()
    r_filepath_concat "${RVAL}" "${executablename}"
    r_colon_concat "${search_path}" "${RVAL}"
    search_path="${RVAL}"
+
+   local select_filter
 
    while [ $# -ne 0 ]
    do
@@ -1380,29 +1453,36 @@ $1"
             OPENROUTER_KEY="$1"  # global
          ;;
 
-         --ollama-model|--local-model)
+         --url)
             [ $# -eq 1 ] && usage "missing argument to $1"
             shift
 
-            OLLAMA_MODEL="$1"  # global
-         ;;
-
-         --ollama-url)
-            [ $# -eq 1 ] && usage "missing argument to $1"
-            shift
-
-            OLLAMA_URL="$1"  # global
+            MULLE_AI_URL="$1"
          ;;
 
          --openrouter)
             ai_provider='openrouter'
          ;;
 
-         --model|--openrouter-model)
+         --model)
             [ $# -eq 1 ] && usage "missing argument to $1"
             shift
  
             ai_model="$1"
+         ;;
+
+         --select-model)
+            if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]
+            then
+               shift
+               select_filter="$1"
+            fi
+
+            # honor a provider chosen earlier on the command line so the
+            # shared selector lists models for the right backend
+            MULLE_AI_PROVIDER="${ai_provider:-${MULLE_AI_PROVIDER}}"
+            ai::config::r_select_model "${select_filter}"
+            ai_model="${RVAL}"
          ;;
 
          -o|--output)
@@ -1451,7 +1531,7 @@ $1"
    options_setup_trace "${MULLE_TRACE}" && set -x
 
    case "${ai_provider}" in
-      ''|'openrouter')
+      'openrouter')
          ai_provider='openrouter'
       ;;
 
@@ -1459,21 +1539,34 @@ $1"
          ai_provider='local'
       ;;
 
-      *)
-         fail "Unsupported AI provider \"${ai_provider}\""
+      ''|*)
+         # Any other value (or the default) is treated as an external CLI
+         # provider handled by mulle-ai-config.sh (opencode, github-copilot,
+         # kiro-cli, ...). ai::config::setup validates and configures it.
+         ai_provider="${ai_provider:-${MULLE_AI_PROVIDER_DEFAULT}}"
       ;;
    esac
 
    case "${ai_provider}" in
       'openrouter')
-         OPENROUTER_MODEL="${ai_model:-${OPENROUTER_MODEL:-${OPENROUTER_MODEL_DEFAULT}}}"
-         ai_label="${OPENROUTER_MODEL}"
+         ai_model="${ai_model:-${MULLE_AI_MODEL:-${MULLE_AI_MODEL_DEFAULT}}}"
+         ai_label="${ai_model}"
       ;;
 
       'local')
-         OLLAMA_MODEL="${OLLAMA_MODEL:-${ai_model:-${OLLAMA_MODEL_DEFAULT}}}"
-         OLLAMA_URL="${OLLAMA_URL:-${OLLAMA_URL_DEFAULT}}"
-         ai_label="${OLLAMA_MODEL}"
+         ai_model="${ai_model:-${MULLE_AI_MODEL:-${MULLE_AI_MODEL_DEFAULT}}}"
+         MULLE_AI_URL="${MULLE_AI_URL:-${MULLE_AI_URL_DEFAULT}}"
+         ai_label="${ai_model}"
+      ;;
+
+      *)
+         # external CLI provider: let the shared config build MULLE_AI and
+         # MULLE_AI_FLAGS for the chosen provider/model.
+         ai_model="${ai_model:-${MULLE_AI_MODEL:-${MULLE_AI_MODEL_DEFAULT}}}"
+         MULLE_AI_PROVIDER="${ai_provider}"
+         MULLE_AI_MODEL="${ai_model}"
+         ai::config::setup "medium"
+         ai_label="${ai_model}"
       ;;
    esac
 
@@ -1572,7 +1665,7 @@ $1"
 
       if [ "${ai_provider}" = 'local' ]
       then
-         log_setting "OLLAMA_URL       : ${OLLAMA_URL}"
+         log_setting "MULLE_AI_URL     : ${MULLE_AI_URL}"
       fi
 
       log_fluff "Creating prompt"
@@ -1606,7 +1699,7 @@ $1"
       ai_prompt="${RVAL}"
 
 
-      log_info "${OPENROUTER_INFO:-Ruminating} for ${C_RESET_BOLD}${output}${C_INFO} with ${C_MAGENTA}${C_BOLD}${ai_label}${C_INFO} via ${ai_provider}"
+      log_info "Ruminating for ${C_RESET_BOLD}${output}${C_INFO} with ${C_MAGENTA}${C_BOLD}${ai_label}${C_INFO} via ${ai_provider}"
 
       local text
 

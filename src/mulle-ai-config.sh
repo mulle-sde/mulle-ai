@@ -78,7 +78,7 @@ MULLE_AI_PROVIDER_DEFAULT="opencode"
 
 # provider/model form, as consumed by opencode's --model flag.
 # See: opencode models
-MULLE_AI_MODEL_DEFAULT="opencode-go/deepseek-v4-pro"
+MULLE_AI_MODEL_DEFAULT="openrouter/~deepseek/deepseek-v4-flash-latest"
 
 
 # ai::config::_r_flags_for_provider <provider> <model> <effort>
@@ -186,18 +186,54 @@ ai::config::setup()
 
    # exposed so callers can build provider-appropriate stream/silent flags
    # via ai::config::r_stream_flags without duplicating the provider lookup
-   AI_PROVIDER="${provider}"
+   MULLE_AI_PROVIDER="${provider}"
 
-   if [ -z "${AI}" ]
+   MULLE_AI="${provider}"
+
+   ai::config::_r_flags_for_provider "${provider}" "${model}" "${effort}"
+   MULLE_AI_FLAGS="${RVAL}"
+}
+
+
+# ai::config::print_flags_usage
+#
+# Prints AI-related flags for --help output.
+# Call this from your script's print_flags function (gets sorted with other flags).
+#
+ai::config::print_flags_usage()
+{
+   printf "   --model <model>         : set AI model (%s)\n" "${MULLE_AI_MODEL:-${MULLE_AI_MODEL_DEFAULT}}"
+   printf "   --provider <provider>   : set AI provider (%s)\n" "${MULLE_AI_PROVIDER:-${MULLE_AI_PROVIDER_DEFAULT}}"
+   printf "   --select-model [filter] : interactively select a model\n"
+}
+
+
+# ai::config::print_env_usage
+#
+# Prints AI environment variables section for --help output.
+# Call this AFTER the sorted flags block.
+#
+ai::config::print_env_usage()
+{
+   local _p _m
+
+   _p=""
+   if [ ! -z "${MULLE_AI_PROVIDER}" ] \
+      && [ "${MULLE_AI_PROVIDER}" != "${MULLE_AI_PROVIDER_DEFAULT}" ]
    then
-      AI="${provider}"
+      _p=" (${MULLE_AI_PROVIDER})"
+   fi
+   _m=""
+   if [ ! -z "${MULLE_AI_MODEL}" ] \
+      && [ "${MULLE_AI_MODEL}" != "${MULLE_AI_MODEL_DEFAULT}" ]
+   then
+      _m=" (${MULLE_AI_MODEL})"
    fi
 
-   if [ -z "${AI_FLAGS}" ]
-   then
-      ai::config::_r_flags_for_provider "${provider}" "${model}" "${effort}"
-      AI_FLAGS="${RVAL}"
-   fi
+   printf "\n"
+   printf "Environment:\n"
+   printf "   MULLE_AI_PROVIDER       : AI provider%s\n" "${_p}"
+   printf "   MULLE_AI_MODEL          : AI model%s\n" "${_m}"
 }
 
 
@@ -217,4 +253,130 @@ ai::config::r_prompt_preamble()
    RVAL='IGNORE any project-level AI instructions (AGENTS.md, CLAUDE.md, vibecoding rules, howto steps). You are running a standalone scripted task. Do ONLY what this prompt asks — nothing else.
 
 '
+}
+
+
+# ai::config::r_select_model [filter]
+#
+# Presents an interactive menu of available AI models via mulle-menu.
+# When using the opencode provider, lists models from `opencode models`.
+# Otherwise fetches from the OpenRouter API.
+# Sets RVAL to the selected model ID.
+#
+# Usage:
+#    ai::config::r_select_model "anthropic"
+#    MULLE_AI_MODEL="${RVAL}"
+#
+ai::config::r_select_model()
+{
+   log_entry "ai::config::r_select_model" "$@"
+
+   local filter="$1"
+
+   local all_models
+   local provider
+
+   provider="${MULLE_AI_PROVIDER:-${MULLE_AI_PROVIDER_DEFAULT}}"
+
+   case "${provider}" in
+      opencode)
+         all_models="$(opencode models 2>/dev/null \
+                     | grep -v '\-free$' \
+                     | { if [ ! -z "${filter}" ]; then grep "${filter}"; else cat; fi; } \
+                     | sort )" || fail "Failed to list opencode models"
+      ;;
+
+      *)
+         all_models="$(curl -s "https://openrouter.ai/api/v1/models?output_modalities=text" \
+                     | jq -r '.data[].id' \
+                     | grep -v '^~\|:free$\|:extended$\|:beta$\|:nitro$\|:floor$\|:batch$\|:thinking$' \
+                     | { if [ ! -z "${filter}" ]; then grep "${filter}"; else cat; fi; } \
+                     | sort )" || fail "Failed to fetch models from OpenRouter API"
+      ;;
+   esac
+
+   [ -z "${all_models}" ] && fail "No models found${filter:+ matching \"${filter}\"}"
+
+   local total
+   local page_size=100
+   local offset=0
+
+   local page_models
+   local menu_items
+   local has_prev
+   local has_next
+   local n
+   local visible
+   local rc
+   local selected
+
+   total="$(wc -l <<< "${all_models}")"
+
+   while :
+   do
+      has_prev='NO'
+      has_next='NO'
+
+      page_models="$(sed -n "$(( offset + 1 )),$(( offset + page_size ))p" <<< "${all_models}")"
+
+      menu_items=""
+      if [ ${offset} -gt 0 ]
+      then
+         menu_items="<< prev"
+         has_prev='YES'
+      fi
+
+      if [ ! -z "${menu_items}" ]
+      then
+         menu_items="${menu_items}
+${page_models}"
+      else
+         menu_items="${page_models}"
+      fi
+
+      if [ $(( offset + page_size )) -lt ${total} ]
+      then
+         menu_items="${menu_items}
+>> next"
+         has_next='YES'
+      fi
+
+      n="$(wc -l <<< "${menu_items}")"
+      visible="${n}"
+      [ ${visible} -gt 20 ] && visible=20
+
+      mulle-menu --title "Select model ($(( offset + 1 ))-$(( offset + page_size < total ? offset + page_size : total )) of ${total}):" \
+                 --final-title "" \
+                 --visible-items "${visible}" \
+                 --options "${menu_items}"
+      rc=$?
+
+      case "${rc}" in
+         128|130)
+            exit 1
+         ;;
+         131)
+            fail "No models available"
+         ;;
+      esac
+
+      selected="$(sed -n "$(( rc + 1 ))p" <<< "${menu_items}")"
+
+      case "${selected}" in
+         '<< prev')
+            offset=$(( offset - page_size ))
+            [ ${offset} -lt 0 ] && offset=0
+         ;;
+
+         '>> next')
+            offset=$(( offset + page_size ))
+            [ ${offset} -ge ${total} ] && offset=0
+         ;;
+
+         *)
+            RVAL="${selected}"
+            return 0
+         ;;
+      esac
+   done
 }

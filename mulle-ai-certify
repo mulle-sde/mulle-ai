@@ -60,10 +60,11 @@ fi
 
 print_flags()
 {
-   echo "   -f           : force (don't ask for confirmation)"
-   echo "   --dry-run    : show what would be sent to the reviewer, don't call AI"
+   printf "   -f                      : force (don't ask for confirmation)\n"
+   printf "   --dry-run               : show what would be sent, don't call AI\n"
+   ai::config::print_flags_usage
    options_technical_flags_usage \
-                "        : "
+                "                   : "
 }
 
 
@@ -91,7 +92,8 @@ Usage:
 
 Flags:
 EOF
-   print_flags
+   print_flags | LC_ALL=C sort >&2
+   ai::config::print_env_usage >&2
    exit 1
 }
 
@@ -214,6 +216,9 @@ main()
    local OPTION_FORCE='NO'
    local OPTION_DRY_RUN='NO'
 
+   local select_filter
+   local reason
+
    while [ $# -ne 0 ]
    do
       case "$1" in
@@ -227,6 +232,34 @@ main()
 
          --dry-run)
             OPTION_DRY_RUN='YES'
+         ;;
+
+         --select-model)
+            if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]
+            then
+               shift
+               select_filter="$1"
+            fi
+
+            ai::config::r_select_model "${select_filter}"
+            MULLE_AI_MODEL="${RVAL}"
+            ai::config::setup "medium"
+         ;;
+
+         --model)
+            [ $# -eq 1 ] && usage "missing parameter for \"$1\""
+            shift
+
+            MULLE_AI_MODEL="$1"
+            ai::config::setup "medium"
+         ;;
+
+         --provider)
+            [ $# -eq 1 ] && usage "missing parameter for \"$1\""
+            shift
+
+            MULLE_AI_PROVIDER="$1"
+            ai::config::setup "medium"
          ;;
 
          -*)
@@ -278,7 +311,7 @@ main()
 
    local raw_output
 
-   ai::config::r_stream_flags "${AI_PROVIDER}" "YES" "off"
+   ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "YES" "off"
    local r_stream_flags="${RVAL}"
 
    log_info "Calling AI reviewer..."
@@ -290,11 +323,10 @@ main()
    prompt_file="${RVAL}"
    printf '%s' "${full_prompt}" > "${prompt_file}"
 
-   raw_output=$(rexekutor ${AI} ${AI_FLAGS} ${r_stream_flags} "@${prompt_file}" 2> "${stderr_file}")
+   raw_output=$(rexekutor ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "@${prompt_file}" 2> "${stderr_file}")
    local rval=$?
 
    remove_file_if_present "${prompt_file}"
-   local rval=$?
 
    if [ ${rval} -ne 0 ]
    then
@@ -320,7 +352,6 @@ main()
       r_generate_certification_hash "${task_file}" "${log_file}" "${timestamp}"
       local cert_hash="${RVAL}"
 
-      local reason
       reason="$(printf '%s' "${raw_output}" | sed -n '2p')"
 
       log_info "Task CERTIFIED"
@@ -335,7 +366,6 @@ main()
 
    elif printf '%s' "${raw_output}" | grep -q "^REJECTED"
    then
-      local reason
       reason="$(printf '%s' "${raw_output}" | tail -n +2)"
 
       log_warning "Task REJECTED"
