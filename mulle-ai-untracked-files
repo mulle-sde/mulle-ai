@@ -61,6 +61,7 @@ fi
 print_flags()
 {
    echo "   -f    : force operation"
+   ai::config::prompt_query_usage
 
    ##
    ## ADD YOUR FLAGS DESCRIPTIONS HERE
@@ -99,7 +100,7 @@ EOF
 }
 
 
-PROMPT='# AI Prompt: Manage Untracked Git Files
+PROMPT_TEMPLATE='# AI Prompt: Manage Untracked Git Files
 
 You are an AI assistant that helps manage untracked files in git repositories.
 
@@ -110,11 +111,12 @@ mulle-sde help
 mulle-test run --help
 ```
 
-Your first task is to get a list of all untracked files with:
+The complete list of untracked files, with their size and the contents of small
+text files, is provided at the end of this prompt under
+`UNTRACKED FILE CATALOG`. Use that catalog directly. Do not run
+`git ls-files --others --exclude-standard` and do not `cat` files that already
+appear inline.
 
-``` bash
-git ls-files --others --exclude-standard
-```
 ## Task
 
 For each untracked file, you must decide to:
@@ -207,8 +209,43 @@ unless another rule strongly implies it.
 When in doubt read it. Does it look meaningful in the context of this project ?
 '
 
-ai::config::r_prompt_preamble
-PROMPT="${RVAL}${PROMPT}"
+r_untracked_catalog()
+{
+   local max_files="${MULLE_AI_UNTRACKED_MAX_FILES:-200}"
+   local max_inline="${MULLE_AI_UNTRACKED_MAX_INLINE_BYTES:-4000}"
+   local file
+   local size
+   local count=0
+   local text=""
+   local body
+
+   while IFS= read -r file
+   do
+      [ -n "${file}" ] || continue
+
+      count=$(( count + 1 ))
+      if [ ${count} -gt ${max_files} ]
+      then
+         text="${text}"$'\n'"... [more than ${max_files} untracked files; list truncated] ..."
+         break
+      fi
+
+      size="$(file_size_in_bytes "${file}" 2> /dev/null)"
+      [ -n "${size}" ] || size=0
+
+      text="${text}"$'\n'"- ${file} (${size} bytes)"
+
+      if [ "${size}" -gt 0 ] && [ "${size}" -le "${max_inline}" ] \
+         && LC_ALL=C grep -Iq . "${file}" 2> /dev/null
+      then
+         body="$(cat "${file}")"
+         text="${text}"$'\n'"\`\`\`"$'\n'"${body}"$'\n'"\`\`\`"
+      fi
+   done < <(rexekutor git ls-files --others --exclude-standard 2> /dev/null | LC_ALL=C sort)
+
+   RVAL="${text}"
+}
+
 
 ai_add_untracked()
 {
@@ -220,6 +257,40 @@ ai_add_untracked()
    exekutor ${MULLE_AI} ${MULLE_AI_FLAGS} \
                      ${r_stream_flags} \
                      "$*"$'\n'"${PROMPT}"
+}
+
+
+#
+# Prompt query interface (see PROMPT-QUERY-INTERFACE.md).
+# Exposes the static prompt template so a running AI agent can reuse it in its
+# own warm context. Per-invocation data is the {{UNTRACKED_CATALOG}} placeholder.
+# Reachable only via --prompt-count / --prompt / --prompt-id, which exit before
+# any git or AI work: normal operation is unchanged.
+#
+ai_untracked_prompt_count()
+{
+   printf '1\n'
+}
+
+ai_untracked_prompt_id()
+{
+   case "$1" in
+      0) printf 'untracked\n' ;;
+      *) return 1 ;;
+   esac
+}
+
+ai_untracked_prompt_text()
+{
+   case "$1" in
+      0)
+         printf "%s\n\n=== UNTRACKED FILE CATALOG ===\n%s\n" \
+            "${PROMPT_TEMPLATE}" '{{UNTRACKED_CATALOG}}'
+      ;;
+      *)
+         return 1
+      ;;
+   esac
 }
 
 
@@ -270,6 +341,10 @@ main()
             exit 0
          ;;
 
+         --print-prompt|--prompt|--prompt-id|--prompt-count)
+            ai::config::handle_prompt_query "ai_untracked" "$@" && exit 0
+         ;;
+
 
          --)
             shift
@@ -301,6 +376,17 @@ main()
 
    if git status --porcelain 2>/dev/null | grep -q '^??'
    then
+      local preamble
+      local catalog
+
+      ai::config::r_prompt_preamble
+      preamble="${RVAL}"
+
+      r_untracked_catalog
+      catalog="${RVAL}"
+
+      PROMPT="${preamble}${PROMPT_TEMPLATE}"$'\n\n'"=== UNTRACKED FILE CATALOG ==="$'\n'"${catalog}"
+
       ai_add_untracked
       return $?
    fi

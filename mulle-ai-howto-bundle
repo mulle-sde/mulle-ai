@@ -64,6 +64,11 @@ print_flags()
    echo "   -o <dir>       : use <dir> as asset root instead of PROJECT_ASSET_DIR/asset"
    echo "   --output-dir <dir> : same as -o"
    echo "   --print-prompt : print the assembled AI prompt instead of invoking AI"
+   echo "   --print-prompt <n> : print reusable prompt template <n> (default assembled), then exit"
+   echo "   --prompt-count : print number of reusable prompts, then exit"
+   echo "   --prompt-id <n>: print the stable id of prompt <n>, then exit"
+   echo "   --scope <scope> : change scope (none|patch|minor|major); patch/minor update from the diff"
+   echo "   --since <ref>  : update an existing bundle from the diff since <ref>"
    echo "   --stream       : stream AI output"
    echo "   --no-stream    : do not stream AI output"
 
@@ -107,6 +112,10 @@ Usage:
    Project-specific guidance may live in:
       .mulle/etc/project/howto-bundle.md
       .mulle/share/project/howto-bundle.md
+
+   With --since <ref> (or --scope patch|minor) an existing bundle is updated
+   from the diff alone instead of a full repository analysis. --scope none
+   skips the bundle entirely.
 
 Flags:
 EOF
@@ -628,6 +637,113 @@ EOF
 }
 
 
+r_generate_delta_prompt()
+{
+   local scope="$1"
+
+   local scope_instructions
+
+   ai::change::r_scope_instructions "${scope}"
+   scope_instructions="${RVAL}"
+
+   cat <<EOF
+You are updating an existing mulle-sde howto bundle in place.
+
+The target audience for the bundle is another AI role agent that will use
+\`mulle-sde howto load <role> <topic>\`.
+
+Apply ONLY the changes implied by the diff. Do not re-read the whole repository.
+
+Change scope: ${scope}
+${scope_instructions}
+
+Rules:
+- Treat the current bundle files as the source of truth. Preserve their
+  headings, structure, tone and file split. Aim for a small diff.
+- patch: there is no new public API or behavior. Only correct or extend what
+  the diff actually affects.
+- minor: document only the new symbols or behavior that appear in the diff.
+- Keep the bundle narrow and repository-specific. Do not restate generic
+  mulle-sde workflows or shared howtos.
+- Never invent API, behavior or commands that are not supported by the diff or
+  the current bundle.
+- Write the files directly. Do not print prose to stdout.
+- Do not create git commits or commit-style wording.
+
+When done, ensure the requested files exist in the target bundle directory.
+EOF
+}
+
+
+r_generate_delta_request()
+{
+   local asset_dir="$1"
+   local role="$2"
+   local topic="$3"
+   local stems="$4"
+   local target_dir="$5"
+   local scope="$6"
+   local baseline="$7"
+
+   local stem
+   local file
+   local current=""
+   local requested_paths
+   local stat
+   local diff
+
+   r_requested_file_paths "${asset_dir}" "${role}" "${topic}" "${stems}"
+   requested_paths="${RVAL}"
+
+   for stem in ${stems}
+   do
+      file="${target_dir}/${stem}.md"
+      if [ -f "${file}" ]
+      then
+         current="${current}
+### ${file}
+$(cat "${file}")
+"
+      fi
+   done
+
+   ai::change::r_change_stat "${baseline}" \
+      src include \
+      demo demos example examples samples sample \
+      test tests \
+      README.md asset/dox
+   stat="${RVAL}"
+
+   ai::change::r_diff "${baseline}" \
+      src include \
+      demo demos example examples samples sample \
+      test tests \
+      README.md asset/dox
+   diff="${RVAL}"
+
+   cat <<EOF
+Target asset directory: ${asset_dir}
+Target role: ${role}
+Target topic: ${topic}
+Target bundle directory: ${target_dir}
+Generation mode: update-existing-files-allowed
+Change scope: ${scope}
+Baseline: ${baseline}
+
+Create or update exactly these files:
+${requested_paths}
+
+=== CURRENT BUNDLE FILES ===
+${current}
+
+=== CHANGES SINCE THESE FILES WERE WRITTEN ===
+${stat}
+
+${diff}
+EOF
+}
+
+
 ai_howto_bundle()
 {
    local prompt="$1"
@@ -669,12 +785,52 @@ r_normalize_output_dir()
 }
 
 
+#
+# Prompt query interface (see PROMPT-QUERY-INTERFACE.md).
+#
+# prompt 0 : howto-bundle — writes a role/topic howto bundle. The asset dirs
+#            are represented by {{ASSET_DIR}} / {{SOURCE_ASSET_DIR}} placeholders
+#            (the same generator used in normal operation, with placeholder
+#            paths instead of resolved ones).
+#
+# NOTE: the legacy `--print-prompt` with NO argument still prints the fully
+# assembled, data-filled prompt at the end of main (debug behavior). Supplying a
+# numeric argument (`--print-prompt 0`) routes to the reusable template here.
+#
+ai_howto_bundle_prompt_count()
+{
+   printf '1\n'
+}
+
+ai_howto_bundle_prompt_id()
+{
+   case "$1" in
+      0) printf 'howto-bundle\n' ;;
+      *) return 1 ;;
+   esac
+}
+
+ai_howto_bundle_prompt_text()
+{
+   case "$1" in
+      0)
+         r_generate_prompt '{{ASSET_DIR}}' '{{SOURCE_ASSET_DIR}}'
+      ;;
+      *)
+         return 1
+      ;;
+   esac
+}
+
+
 main()
 {
    local OPTION_PRINT_PROMPT='NO'
    local OPTION_SILENT=--silent
    local OPTION_STREAM='off'
    local OPTION_OUTPUT_DIR="${PROJECT_ASSET_DIR:-asset}"
+   local OPTION_SINCE=""
+   local OPTION_SCOPE=""
 
    local role
    local topic
@@ -688,6 +844,8 @@ main()
    local source_anchor='NO'
    local topic_scope
    local source_bundle_dir
+   local scope="major"
+   local baseline=""
    local public_types
    local header_paths
    local demo_paths
@@ -712,8 +870,36 @@ main()
             OPTION_OUTPUT_DIR="$1"
          ;;
 
-         --print-prompt)
-            OPTION_PRINT_PROMPT='YES'
+         --print-prompt|--prompt)
+            # Legacy: `--print-prompt` takes NO argument; role/topic follow as
+            # separate positionals, and it prints the fully assembled prompt at
+            # end of main. Only a strictly-numeric next token means "print
+            # reusable template N" via the shared dispatcher.
+            case "$2" in
+               ''|*[!0-9]*)
+                  OPTION_PRINT_PROMPT='YES'
+               ;;
+               *)
+                  ai::config::handle_prompt_query "ai_howto_bundle" "$@" && exit 0
+               ;;
+            esac
+         ;;
+
+         --prompt-id|--prompt-count)
+            ai::config::handle_prompt_query "ai_howto_bundle" "$@" && exit 0
+         ;;
+
+         --since)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            OPTION_SINCE="$1"
+         ;;
+
+         --scope)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            ai::change::r_normalize_scope "$1"
+            OPTION_SCOPE="${RVAL}"
          ;;
 
          --stream)
@@ -799,14 +985,26 @@ main()
    r_detect_topic_scope "${topic}" "${source_anchor}"
    topic_scope="${RVAL}"
 
-   r_observed_public_types
-   public_types="${RVAL}"
-   r_observed_header_paths
-   header_paths="${RVAL}"
-   r_observed_demo_paths
-   demo_paths="${RVAL}"
-   r_observed_test_paths
-   test_paths="${RVAL}"
+   if [ -n "${OPTION_SCOPE}" ]
+   then
+      scope="${OPTION_SCOPE}"
+   elif [ -n "${OPTION_SINCE}" ]
+   then
+      ai::change::r_scope "${OPTION_SINCE}" \
+         src include \
+         demo demos example examples samples sample \
+         test tests \
+         README.md asset/dox
+      scope="${RVAL}"
+   fi
+
+   baseline="${OPTION_SINCE}"
+
+   if [ "${scope}" = 'none' ]
+   then
+      log_info "bundle ${role}/${topic} is up to date (no changes since ${baseline})"
+      return 0
+   fi
 
    target_dir="${OPTION_OUTPUT_DIR}/howto/${role}/${topic}"
 
@@ -825,15 +1023,31 @@ main()
 
    mkdir -p "${target_dir}" || fail "could not create \"${target_dir}\""
 
-   if [ "${MULLE_FLAG_MAGNUM_FORCE}" = 'YES' ]
+   if [ -n "${baseline}" ] && { [ "${scope}" = 'patch' ] || [ "${scope}" = 'minor' ]; }
    then
-      mode="update-existing-files-allowed"
+      log_info "Updating bundle ${role}/${topic} from a ${scope} change since ${baseline}"
+      request="$(r_generate_delta_request "${OPTION_OUTPUT_DIR}" "${role}" "${topic}" "${requested_stems}" "${target_dir}" "${scope}" "${baseline}")"
+      prompt="$(r_generate_delta_prompt "${scope}")"
    else
-      mode="create-new-bundle"
-   fi
+      r_observed_public_types
+      public_types="${RVAL}"
+      r_observed_header_paths
+      header_paths="${RVAL}"
+      r_observed_demo_paths
+      demo_paths="${RVAL}"
+      r_observed_test_paths
+      test_paths="${RVAL}"
 
-   request="$(r_generate_request "${OPTION_OUTPUT_DIR}" "${source_asset_dir}" "${role}" "${topic}" "${requested_stems}" "${target_dir}" "${mode}" "${topic_scope}" "${source_anchor}" "${public_types}" "${header_paths}" "${demo_paths}" "${test_paths}")"
-   prompt="$(r_generate_prompt "${OPTION_OUTPUT_DIR}" "${source_asset_dir}")"
+      if [ "${MULLE_FLAG_MAGNUM_FORCE}" = 'YES' ]
+      then
+         mode="update-existing-files-allowed"
+      else
+         mode="create-new-bundle"
+      fi
+
+      request="$(r_generate_request "${OPTION_OUTPUT_DIR}" "${source_asset_dir}" "${role}" "${topic}" "${requested_stems}" "${target_dir}" "${mode}" "${topic_scope}" "${source_anchor}" "${public_types}" "${header_paths}" "${demo_paths}" "${test_paths}")"
+      prompt="$(r_generate_prompt "${OPTION_OUTPUT_DIR}" "${source_asset_dir}")"
+   fi
 
    if [ "${OPTION_PRINT_PROMPT}" = 'YES' ]
    then

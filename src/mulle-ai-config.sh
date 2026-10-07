@@ -62,7 +62,7 @@ MULLE_AI_CONFIG_SH='included'
 #
 #    MULLE_AI_PROVIDER    : which AI CLI to use (default: "opencode")
 #    MULLE_AI_MODEL       : "provider/model" string passed to the CLI's
-#                           --model flag (default: "deepseek/deepseek-v4-pro")
+#                           --model flag (default: "openrouter/deepseek/deepseek-v4.1-flash")
 #    MULLE_AI_EFFORT      : reasoning effort, only used for providers that
 #                           understand it (default depends on caller)
 #    AI                   : if already set in the environment, wins outright
@@ -78,7 +78,7 @@ MULLE_AI_PROVIDER_DEFAULT="opencode"
 
 # provider/model form, as consumed by opencode's --model flag.
 # See: opencode models
-MULLE_AI_MODEL_DEFAULT="openrouter/~deepseek/deepseek-v4-flash-latest"
+MULLE_AI_MODEL_DEFAULT="openrouter/deepseek/deepseek-v4.1-flash"
 
 
 # ai::config::_r_flags_for_provider <provider> <model> <effort>
@@ -237,6 +237,123 @@ ai::config::print_env_usage()
 }
 
 
+# ----------------------------------------------------------------------------
+# Prompt query interface (see PROMPT-QUERY-INTERFACE.md)
+# ----------------------------------------------------------------------------
+#
+# Every prompt-bearing mulle-ai-* tool exposes its *static* prompt templates so
+# an already-running AI agent can reuse them in its own warm context instead of
+# spawning a fresh model per step. The templates carry {{PLACEHOLDER}} tokens
+# for per-invocation data the agent fills from context it already has.
+#
+# A tool opts in by defining two callbacks and then calling the dispatcher at
+# the very top of main(), before any git/AI work:
+#
+#    # how many reusable prompts this tool has
+#    <tool>_prompt_count() { printf '2\n'; }
+#
+#    # stable id for prompt N (one word, no spaces); return 1 if N out of range
+#    <tool>_prompt_id()
+#    {
+#       case "$1" in
+#          0) printf 'commit-compact\n' ;;
+#          1) printf 'commit-verbose\n' ;;
+#          *) return 1 ;;
+#       esac
+#    }
+#
+#    # template text for prompt N (with {{PLACEHOLDER}} tokens); return 1 if OOR
+#    <tool>_prompt_text()
+#    {
+#       case "$1" in
+#          0) r_compact_commit_prompt '{{STAGED_STAT}}' '{{STAGED_DIFF}}' ;;
+#          ...
+#          *) return 1 ;;
+#       esac
+#    }
+#
+# then, as the first thing in main()'s option loop (or just before it):
+#
+#    ai::config::handle_prompt_query "<tool>" "$@" && exit $?
+#
+# The dispatcher consumes exactly these flags and exits:
+#
+#    --print-prompt [N]   preferred. Print template N (default 0). This is the
+#                         canonical alias the agent uses to harvest a template.
+#    --prompt [N]         alias of --print-prompt [N].
+#    --prompt-id N        print the stable id of prompt N.
+#    --prompt-count       print the number of reusable prompts.
+#
+# When the first argument is none of these, the dispatcher returns 1 WITHOUT
+# consuming anything, so the caller's normal option loop proceeds unchanged.
+#
+
+
+# ai::config::prompt_query_usage <indent>
+#
+# Prints the standard prompt-query flag help lines, so every tool documents the
+# interface identically. Call from your print_flags function; it is sorted in
+# with the other flags by the usual `print_flags | sort` pattern.
+#
+ai::config::prompt_query_usage()
+{
+   printf "   --print-prompt [n]      : print reusable prompt template <n> (default 0), then exit\n"
+   printf "   --prompt-count          : print number of reusable prompts, then exit\n"
+   printf "   --prompt-id <n>         : print the stable id of prompt <n>, then exit\n"
+}
+
+
+# ai::config::handle_prompt_query <tool> [args...]
+#
+# Looks at the FIRST argument only. If it is one of the prompt-query flags,
+# performs the query, prints the result, and returns 0 (caller should exit).
+# Otherwise returns 1 and consumes nothing (caller continues normally).
+#
+# <tool> is the function-name prefix: the dispatcher calls <tool>_prompt_count,
+# <tool>_prompt_id and <tool>_prompt_text.
+#
+ai::config::handle_prompt_query()
+{
+   log_entry "ai::config::handle_prompt_query" "$@"
+
+   local tool="$1"
+   shift
+
+   local flag="$1"
+
+   case "${flag}" in
+      --print-prompt|--prompt)
+         # optional numeric argument; default 0. A non-numeric or absent next
+         # arg means "prompt 0" (keeps `--print-prompt` ergonomic).
+         local n=0
+         case "$2" in
+            ''|-*)   n=0 ;;
+            *[!0-9]*) fail "prompt index must be numeric, got \"$2\"" ;;
+            *)       n="$2" ;;
+         esac
+         "${tool}_prompt_text" "${n}" || fail "no prompt ${n} (see --prompt-count)"
+         return 0
+      ;;
+
+      --prompt-id)
+         [ $# -eq 1 ] && fail "missing argument to ${flag}"
+         case "$2" in
+            *[!0-9]*|'') fail "prompt index must be numeric, got \"$2\"" ;;
+         esac
+         "${tool}_prompt_id" "$2" || fail "no prompt $2 (see --prompt-count)"
+         return 0
+      ;;
+
+      --prompt-count)
+         "${tool}_prompt_count"
+         return 0
+      ;;
+   esac
+
+   return 1
+}
+
+
 # ai::config::r_prompt_preamble
 #
 # Returns a short preamble that should be prepended to any AI prompt issued
@@ -379,4 +496,283 @@ ${page_models}"
          ;;
       esac
    done
+}
+
+
+#
+# Change-scope detection
+#
+# These helpers let the mulle-ai-* tools avoid a full repository analysis when
+# only a little has changed since the artifact they maintain was last written.
+# The idea: find a baseline commit, look at the diff since then, and classify
+# the change as none/patch/minor/major. A "none" or "patch" result usually
+# means the AI can work from a diff instead of reading the whole project.
+#
+# Scope meaning (aligned with mulle-ai-commit's commit types):
+#    none  : no API-relevant changes since the baseline
+#    patch : bug fixes, docs, tests, config, internal changes; NO new API
+#    minor : a limited amount of new public API
+#    major : breaking or large structural change
+#
+
+
+# ai::change::r_last_release_tag
+#
+# Returns the most recent numeric release tag (major.minor.patch), or an empty
+# string when there is none. Non-numeric tags such as "latest" are ignored.
+#
+ai::change::r_last_release_tag()
+{
+   log_entry "ai::change::r_last_release_tag" "$@"
+
+   local tag
+
+   tag="$(rexekutor git tag -l --sort=-creatordate 2> /dev/null \
+            | grep -E -x '[0-9]+\.[0-9]+\.[0-9]+' \
+            | head -1)"
+
+   RVAL="${tag}"
+}
+
+
+# ai::change::r_baseline_for <path>
+#
+# Returns the commit that last touched <path>, i.e. "when was this generated
+# artifact last written". Falls back to the last release tag when the path has
+# no history. Returns an empty string when neither exists.
+#
+ai::change::r_baseline_for()
+{
+   log_entry "ai::change::r_baseline_for" "$@"
+
+   local path="$1"
+   local baseline
+
+   baseline="$(rexekutor git log -1 --format=%H -- "${path}" 2> /dev/null)"
+
+   if [ -z "${baseline}" ]
+   then
+      ai::change::r_last_release_tag
+      baseline="${RVAL}"
+   fi
+
+   RVAL="${baseline}"
+}
+
+
+# ai::change::r_scope <baseline> [pathspec ...]
+#
+# Classifies the changes between <baseline> and the working tree (committed and
+# uncommitted, including untracked files) within the optional pathspec.
+#
+# The classification is intentionally conservative and cheap:
+#   - no changed files                          -> none
+#   - a public header was deleted or renamed    -> major
+#   - a commit subject contains BREAKING        -> major
+#   - any public header changed or added        -> minor
+#   - anything else changed                     -> patch
+#
+# A header is any *.h/*.hpp/*.hh file. Callers that only care about a subset of
+# the tree should pass a pathspec (e.g. "src" "include" "README.md").
+#
+ai::change::r_scope()
+{
+   log_entry "ai::change::r_scope" "$@"
+
+   local baseline="$1"
+   shift
+
+   local changed
+   local untracked
+   local file
+   local status
+   local rest
+   local subject
+   local header_changed='NO'
+   local deleted_header='NO'
+   local renamed_header='NO'
+   local breaking='NO'
+
+   if [ -z "${baseline}" ]
+   then
+      RVAL="major"
+      return
+   fi
+
+   changed="$(rexekutor git diff --name-status "${baseline}" -- "$@" 2> /dev/null)"
+
+   untracked="$(rexekutor git ls-files --others --exclude-standard -- "$@" 2> /dev/null)"
+   if [ -n "${untracked}" ]
+   then
+      while IFS= read -r file
+      do
+         [ -n "${file}" ] || continue
+         changed="${changed}"$'\n'"A"$'\t'"${file}"
+      done <<< "${untracked}"
+   fi
+
+   if [ -z "${changed}" ]
+   then
+      RVAL="none"
+      return
+   fi
+
+   while IFS=$'\t' read -r status file rest
+   do
+      [ -n "${file}" ] || continue
+
+      case "${file}" in
+         *.h|*.hpp|*.hh)
+            header_changed='YES'
+            case "${status}" in
+               D*) deleted_header='YES' ;;
+               R*) renamed_header='YES' ;;
+            esac
+         ;;
+      esac
+
+      if [ -n "${rest}" ]
+      then
+         case "${rest}" in
+            *.h|*.hpp|*.hh)
+               header_changed='YES'
+               case "${status}" in
+                  R*) renamed_header='YES' ;;
+               esac
+            ;;
+         esac
+      fi
+   done <<< "${changed}"
+
+   subject="$(rexekutor git log --format=%s "${baseline}..HEAD" 2> /dev/null)"
+   case "${subject}" in
+      *BREAKING*)
+         breaking='YES'
+      ;;
+   esac
+
+   if [ "${breaking}" = 'YES' ] || [ "${deleted_header}" = 'YES' ] || [ "${renamed_header}" = 'YES' ]
+   then
+      RVAL="major"
+      return
+   fi
+
+   if [ "${header_changed}" = 'YES' ]
+   then
+      RVAL="minor"
+      return
+   fi
+
+   RVAL="patch"
+}
+
+
+# ai::change::r_change_stat <baseline> [pathspec ...]
+#
+# Returns `git diff --stat` output for the change since <baseline>. Useful as a
+# compact, always-safe summary to hand to the AI.
+#
+ai::change::r_change_stat()
+{
+   log_entry "ai::change::r_change_stat" "$@"
+
+   local baseline="$1"
+   shift
+
+   if [ -z "${baseline}" ]
+   then
+      RVAL=""
+      return
+   fi
+
+   RVAL="$(rexekutor git diff --stat "${baseline}" -- "$@" 2> /dev/null)"
+}
+
+
+# ai::change::r_diff <baseline> [pathspec ...]
+#
+# Returns the diff since <baseline> for the given pathspec, truncated to
+# ${AI_CHANGE_DIFF_MAX_LINES:-1200} lines so a huge change cannot blow up the
+# AI context. The output always carries a truncation notice when trimmed.
+#
+ai::change::r_diff()
+{
+   log_entry "ai::change::r_diff" "$@"
+
+   local baseline="$1"
+   shift
+
+   local max_lines="${AI_CHANGE_DIFF_MAX_LINES:-1200}"
+   local diff
+   local lines
+
+   if [ -z "${baseline}" ]
+   then
+      RVAL=""
+      return
+   fi
+
+   diff="$(rexekutor git diff --unified=2 "${baseline}" -- "$@" 2> /dev/null)"
+   [ -z "${diff}" ] && RVAL="" && return
+
+   lines="$(printf "%s\n" "${diff}" | wc -l | tr -d '[:space:]')"
+   if [ "${lines}" -gt "${max_lines}" ]
+   then
+      diff="$(printf "%s\n" "${diff}" | head -n "${max_lines}")"$'\n'"... [diff truncated after ${max_lines} of ${lines} lines] ..."
+   fi
+
+   RVAL="${diff}"
+}
+
+
+# ai::change::r_scope_instructions <scope>
+#
+# Returns a short natural-language description of what a scope means for the
+# task at hand. Shared so every mulle-ai tool phrases the scoping consistently.
+#
+ai::change::r_scope_instructions()
+{
+   log_entry "ai::change::r_scope_instructions" "$@"
+
+   case "$1" in
+      none)
+         RVAL="No relevant changes. Nothing needs to be regenerated."
+      ;;
+
+      patch)
+         RVAL="patch: bug fixes, documentation, tests, config or internal changes only. There is NO new public API. Do not add or remove documented symbols; only correct or extend existing descriptions where the diff requires it."
+      ;;
+
+      minor)
+         RVAL="minor: a limited amount of new public API. Add only the symbols that actually appear in the diff. Do not restructure or re-document unrelated parts."
+      ;;
+
+      major)
+         RVAL="major: a significant or breaking API change. A full review of the public API is warranted."
+      ;;
+
+      *)
+         RVAL="unknown scope \"$1\""
+      ;;
+   esac
+}
+
+
+# ai::change::r_normalize_scope <scope>
+#
+# Validates a user supplied scope and returns it in RVAL. Fails on bad input.
+#
+ai::change::r_normalize_scope()
+{
+   log_entry "ai::change::r_normalize_scope" "$@"
+
+   case "$1" in
+      none|patch|minor|major)
+         RVAL="$1"
+      ;;
+
+      *)
+         fail "invalid scope \"$1\" (expected none, patch, minor or major)"
+      ;;
+   esac
 }

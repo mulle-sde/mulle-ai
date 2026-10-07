@@ -50,6 +50,14 @@ MULLE_EXECUTABLE_VERSION="0.0.0"
 ### >> START OF mulle-bashfunctions-embed.sh >>
 ### << END OF mulle-bashfunctions-embed.sh <<
 
+if [ -z "${MULLE_AI_LIBEXEC_DIR}" ]
+then
+   r_get_libexec_dir "${MULLE_EXECUTABLE}" "mulle-ai" "mulle-ai-config.sh"
+   MULLE_AI_LIBEXEC_DIR="${RVAL}"
+fi
+
+. "${MULLE_AI_LIBEXEC_DIR}/mulle-ai-config.sh" || exit 1
+
 
 print_flags()
 {
@@ -58,6 +66,8 @@ print_flags()
    echo "   -o <dir>          : write output to <dir> instead of PROJECT_ASSET_DIR/asset"
    echo "   -r <roles>        : roles for first-time generation, e.g. \"coder verifier debugger\""
    echo "   -t <topic>        : add a topic for first-time generation (repeatable)"
+   echo "   --all             : regenerate every bundle, ignore change detection"
+   echo "   --changed-only    : only refresh bundles whose sources changed (default)"
    echo "   --manifest <file> : same as -m"
    echo "   --model <model>   : override AI model, e.g. \"opencode-go/deepseek-v4-pro\""
    echo "   --no-force        : do not pass -f to mulle-ai-howto-bundle"
@@ -118,6 +128,10 @@ Usage:
       mulle-ai-howto-refresh --topic mulle-foo
       mulle-ai-howto-refresh --topic mulle-foo --roles "coder verifier debugger"
       mulle-ai-howto-refresh --manifest .mulle/etc/project/howto-bundles --print-plan
+
+   By default only bundles whose source files changed since the bundle was last
+   committed are refreshed; unchanged bundles are skipped. Use --all to
+   regenerate everything regardless.
 
 Flags:
 EOF
@@ -362,15 +376,66 @@ add_explicit_topics()
 }
 
 
+r_bundle_baseline()
+{
+   local output_dir="$1"
+   local source_asset_dir="$2"
+   local role="$3"
+   local topic="$4"
+   local stems="$5"
+
+   local stem
+   local files=""
+   local baseline
+
+   [ -n "${stems}" ] || { RVAL=""; return; }
+
+   for stem in ${stems}
+   do
+      files="${files}${files:+ }${output_dir}/howto/${role}/${topic}/${stem}.md"
+   done
+
+   baseline="$(rexekutor git log -1 --format=%H -- ${files} 2> /dev/null)"
+
+   if [ -z "${baseline}" ] && [ "${source_asset_dir}" != "${output_dir}" ]
+   then
+      files=""
+      for stem in ${stems}
+      do
+         files="${files}${files:+ }${source_asset_dir}/howto/${role}/${topic}/${stem}.md"
+      done
+
+      baseline="$(rexekutor git log -1 --format=%H -- ${files} 2> /dev/null)"
+   fi
+
+   RVAL="${baseline}"
+}
+
+
+r_bundle_scope()
+{
+   local baseline="$1"
+
+   ai::change::r_scope "${baseline}" \
+      src include \
+      demo demos example examples samples sample \
+      test tests \
+      README.md asset/dox
+}
+
+
 print_plan_or_run()
 {
    local bundle_tool="$1"
    local output_dir="$2"
-   local force="$3"
+   local source_asset_dir="$3"
+   local force="$4"
    local key
    local role
    local topic
    local stems
+   local baseline
+   local scope
    local cmd=()
 
    while IFS= read -r key
@@ -379,8 +444,30 @@ print_plan_or_run()
       topic="${key#*:}"
       stems="${SPECS[${key}]}"
 
+      baseline=""
+      scope="major"
+
+      if [ "${OPTION_ALL}" != 'YES' ]
+      then
+         r_bundle_baseline "${output_dir}" "${source_asset_dir}" "${role}" "${topic}" "${stems}"
+         baseline="${RVAL}"
+
+         if [ -n "${baseline}" ]
+         then
+            r_bundle_scope "${baseline}"
+            scope="${RVAL}"
+         fi
+      fi
+
+      if [ "${scope}" = 'none' ] && [ "${OPTION_ALL}" != 'YES' ]
+      then
+         log_info "skipping ${role}/${topic} (no changes since ${baseline})"
+         continue
+      fi
+
       cmd=( "${bundle_tool}" ${MULLE_TECHNICAL_FLAGS} -o "${output_dir}" )
       [ "${force}" = 'YES' ] && cmd+=( -f )
+      [ -n "${baseline}" ] && [ "${scope}" != 'major' ] && cmd+=( --since "${baseline}" --scope "${scope}" )
       cmd+=( "${role}" "${topic}" )
 
       if [ -n "${stems}" ]
@@ -408,6 +495,7 @@ main()
    local OPTION_OUTPUT_DIR="${PROJECT_ASSET_DIR:-asset}"
    local OPTION_FORCE='YES'
    local OPTION_PRINT_PLAN='NO'
+   local OPTION_ALL='NO'
    local OPTION_ROLES="coder verifier debugger"
    local OPTION_TOPICS=""
    local OPTION_MANIFEST=""
@@ -460,6 +548,14 @@ main()
 
          --print-plan)
             OPTION_PRINT_PLAN='YES'
+         ;;
+
+         --all)
+            OPTION_ALL='YES'
+         ;;
+
+         --changed-only)
+            OPTION_ALL='NO'
          ;;
 
          --model)
@@ -538,7 +634,7 @@ main()
       export MULLE_AI_MODEL
    fi
 
-   print_plan_or_run "${bundle_tool}" "${OPTION_OUTPUT_DIR}" "${OPTION_FORCE}"
+   print_plan_or_run "${bundle_tool}" "${OPTION_OUTPUT_DIR}" "${source_asset_dir}" "${OPTION_FORCE}"
 }
 
 

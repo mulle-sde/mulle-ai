@@ -60,6 +60,8 @@ fi
 
 print_flags()
 {
+   ai::config::prompt_query_usage
+   ai::config::print_flags_usage
    options_technical_flags_usage \
                 "         : "
 }
@@ -74,16 +76,32 @@ usage()
 
    cat <<EOF >&2
 Usage:
-   mulle-ai-project-version [flags] <stage> [additional text]
+   mulle-ai-project-version [flags] [additional text]
 
-   Use AI to bump the version number of a project under mulle-project-version
-   control. Run mulle-project-version first to ensure setup is correct.
+   Prepare a project for release by having an AI bump its version. The project
+   must be under mulle-project-version control: run \`mulle-project-version\`
+   first to make sure the setup is correct.
+
+   The AI reads the README.md and peruses the sources to understand the
+   project, then examines the git tags and log and bumps the version according
+   to the nature of the changes: major for breaking changes, minor for added
+   functionality, patch for bug fixes, documentation and build maintenance.
+   It also updates cola/properties.plist when it exists.
+
+   If the version was already bumped past the last git tag, nothing is done
+   and "Already bumped" is logged instead.
+
+   Arguments:
+      additional text : extra instructions appended to the AI prompt, for
+                        example release notes guidance or things to look out
+                        for. All remaining arguments are passed verbatim.
 
    To see the command without executing, use: -lx -n
 
 Flags:
 EOF
    print_flags | LC_ALL=C sort >&2
+   ai::config::print_env_usage >&2
 
    exit 1
 }
@@ -139,6 +157,34 @@ When everything is done. Give a short summary and call it a day.'
 
 
 
+#
+# Prompt query interface (see PROMPT-QUERY-INTERFACE.md).
+# One self-contained prompt (no runtime-data placeholder — the instructions tell
+# the agent to run mulle-project-version itself). Reachable only via the query
+# flags, which exit before any AI work: normal operation is unchanged.
+#
+ai_version_prompt_count()
+{
+   printf '1\n'
+}
+
+ai_version_prompt_id()
+{
+   case "$1" in
+      0) printf 'project-version\n' ;;
+      *) return 1 ;;
+   esac
+}
+
+ai_version_prompt_text()
+{
+   case "$1" in
+      0) printf "%s\n" "${PROMPT_TEXT}" ;;
+      *) return 1 ;;
+   esac
+}
+
+
 r_generate_ai_prompt()
 {
    log_entry "r_generate_ai_prompt" "$@"
@@ -153,6 +199,8 @@ r_generate_ai_prompt()
 
 main()
 {
+   local select_filter
+
    while [ $# -ne 0 ]
    do
       if options_technical_flags "$1"
@@ -169,6 +217,38 @@ main()
          --version)
             printf "%s\n" "${MULLE_EXECUTABLE_VERSION}"
             exit 0
+         ;;
+
+         --print-prompt|--prompt|--prompt-id|--prompt-count)
+            ai::config::handle_prompt_query "ai_version" "$@" && exit 0
+         ;;
+
+         --select-model)
+            if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]
+            then
+               shift
+               select_filter="$1"
+            fi
+
+            ai::config::r_select_model "${select_filter}"
+            MULLE_AI_MODEL="${RVAL}"
+            ai::config::setup "medium"
+         ;;
+
+         --model)
+            [ $# -eq 1 ] && usage "missing parameter for \"$1\""
+            shift
+
+            MULLE_AI_MODEL="$1"
+            ai::config::setup "medium"
+         ;;
+
+         --provider)
+            [ $# -eq 1 ] && usage "missing parameter for \"$1\""
+            shift
+
+            MULLE_AI_PROVIDER="$1"
+            ai::config::setup "medium"
          ;;
 
          --)

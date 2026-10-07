@@ -64,6 +64,7 @@ print_flags()
    printf "   -b, --batch             : commit automatically without user approval\n"
    printf "   -u, --update            : run 'git add -u' before generating commit\n"
    printf "   --no-commit             : show generated commit message but don't commit\n"
+   ai::config::prompt_query_usage
    printf "   --kiro-cli              : use AWS kiro-cli instead\n"
    ai::config::print_flags_usage
    options_technical_flags_usage \
@@ -201,6 +202,125 @@ Output ONLY the separators and commit message. No explanations before or after.
 Now review my staged changes and create the commit message.'
 
 
+r_staged_change_brief()
+{
+   local max_lines="${MULLE_AI_COMMIT_DIFF_MAX_LINES:-2000}"
+   local stat
+   local diff
+   local lines
+
+   stat="$(rexekutor git diff --cached --stat)"
+   diff="$(rexekutor git diff --cached)"
+   lines="$(printf "%s\n" "${diff}" | wc -l | tr -d '[:space:]')"
+
+   if [ "${lines}" -gt "${max_lines}" ]
+   then
+      diff="$(printf "%s\n" "${diff}" | head -n "${max_lines}")"$'\n'"... [diff truncated after ${max_lines} of ${lines} lines] ..."
+   fi
+
+   AI_COMMIT_STAT="${stat}"
+   AI_COMMIT_DIFF="${diff}"
+   AI_COMMIT_DIFF_LINES="${lines}"
+}
+
+
+r_compact_commit_prompt()
+{
+   local stat="$1"
+   local diff="$2"
+
+   cat <<EOF
+You are writing a git commit message for the staged changes shown below.
+The diff is the complete context: do NOT read the repository or run git.
+
+FORMAT:
+<type>: <brief summary of WHAT changed functionally>
+
+* <user-facing change 1>
+* <user-facing change 2>
+
+COMMIT TYPE PRIORITY (use the HIGHEST priority that applies):
+1. feature: NEW functionality, APIs, features, or capabilities
+2. fix: Bug fixes, corrections, error handling
+3. performance: Performance improvements
+4. refactor: Code restructuring without behavior change
+5. docs: Documentation only
+6. test: Test additions/changes
+7. maintenance: Version bumps, tooling, config
+
+RULES:
+- Focus on user/API-visible impact, not file names.
+- Ignore dotfiles (.mulle, .github, ...), CI and build configuration, and
+  version number changes unless they are the ONLY change.
+- If changes are ONLY version bumps, config files or dotfiles, output a single
+  short line without bullet points.
+- Mark breaking API changes in a function/method declaration with **BREAKING**.
+  Adding a function is not breaking.
+- Put mundane details (file names, config, versions) in plain paragraphs, not
+  in bullet points.
+
+STAGED STAT:
+${stat}
+
+STAGED DIFF:
+${diff}
+
+Output the commit message surrounded by --------- separator lines:
+---------
+<your commit message here>
+---------
+Output ONLY the separators and commit message. No explanations before or after.
+EOF
+}
+
+
+#
+# Prompt query interface (see PROMPT-QUERY-INTERFACE.md).
+#
+# These expose the *static* prompt templates so an already-running AI agent can
+# reuse them in its own warm context instead of spawning a fresh model via this
+# script. Per-invocation data is represented by {{STAGED_STAT}} / {{STAGED_DIFF}}
+# placeholders which the agent fills from context it already has.
+#
+# This does NOT alter normal operation: it is only reachable through the
+# --prompt-count / --prompt / --prompt-id flags, which exit before any git or
+# AI work happens.
+#
+# prompt 0 : compact (used for small diffs, <= MULLE_AI_COMMIT_SMALL_LINES)
+# prompt 1 : verbose (used for large diffs)
+#
+ai_commit_prompt_count()
+{
+   printf '2\n'
+}
+
+ai_commit_prompt_id()
+{
+   case "$1" in
+      0) printf 'commit-compact\n' ;;
+      1) printf 'commit-verbose\n' ;;
+      *) return 1 ;;
+   esac
+}
+
+ai_commit_prompt_text()
+{
+   case "$1" in
+      0)
+         # reuse the exact compact template, with placeholders instead of data
+         r_compact_commit_prompt '{{STAGED_STAT}}' '{{STAGED_DIFF}}'
+      ;;
+      1)
+         # reuse the exact verbose template body
+         printf "%s\n\n=== STAGED STAT ===\n%s\n\n=== STAGED DIFF ===\n%s\n" \
+            "${PROMPT_TEXT}" '{{STAGED_STAT}}' '{{STAGED_DIFF}}'
+      ;;
+      *)
+         return 1
+      ;;
+   esac
+}
+
 
 r_generate_ai_prompt()
 {
@@ -211,15 +331,25 @@ r_generate_ai_prompt()
    local feedback="$3"
    local prompt
    local preamble
+   local brief
 
    ai::config::r_prompt_preamble
    preamble="${RVAL}"
 
+   r_staged_change_brief
+
+   if [ "${AI_COMMIT_DIFF_LINES}" -le "${MULLE_AI_COMMIT_SMALL_LINES:-200}" ]
+   then
+      brief="$(r_compact_commit_prompt "${AI_COMMIT_STAT}" "${AI_COMMIT_DIFF}")"
+   else
+      brief="${PROMPT_TEXT}"$'\n\n'"=== STAGED STAT ==="$'\n'"${AI_COMMIT_STAT}"$'\n\n'"=== STAGED DIFF ==="$'\n'"${AI_COMMIT_DIFF}"
+   fi
+
    if [ -n "${previous_msg}" ]
    then
-      printf -v prompt "%q" "${preamble}${PROMPT_TEXT}"$'\n'"${user_args}"$'\n\nPrevious attempt:\n'"${previous_msg}"$'\n\nUser feedback: '"${feedback}"$'\n\nIMPORTANT: Surround your commit message with --------- separator lines as shown in the instructions above.'
+      printf -v prompt "%q" "${preamble}${brief}"$'\n'"${user_args}"$'\n\nPrevious attempt:\n'"${previous_msg}"$'\n\nUser feedback: '"${feedback}"$'\n\nIMPORTANT: Surround your commit message with --------- separator lines as shown in the instructions above.'
    else
-      printf -v prompt "%q" "${preamble}${PROMPT_TEXT}"$'\n'"${user_args}"$'\n\nIMPORTANT: Surround your commit message with --------- separator lines as shown in the instructions above.'
+      printf -v prompt "%q" "${preamble}${brief}"$'\n'"${user_args}"$'\n\nIMPORTANT: Surround your commit message with --------- separator lines as shown in the instructions above.'
    fi
 
    RVAL="${prompt}"
@@ -378,6 +508,10 @@ main()
          --version)
             printf "%s\n" "${MULLE_EXECUTABLE_VERSION}"
             exit 0
+         ;;
+
+         --print-prompt|--prompt|--prompt-id|--prompt-count)
+            ai::config::handle_prompt_query "ai_commit" "$@" && exit 0
          ;;
 
          --kiro-cli)

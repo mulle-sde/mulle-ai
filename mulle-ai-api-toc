@@ -60,11 +60,10 @@ fi
 
 print_flags()
 {
-   echo "   -f    : force operation"
-
-   ##
-   ## ADD YOUR FLAGS DESCRIPTIONS HERE
-   ##
+   echo "   -f, --full      : force a full regeneration"
+   echo "   --scope <scope> : override detected scope (none|patch|minor|major)"
+   echo "   --since <ref>   : use <ref> as the baseline for change detection"
+   ai::config::prompt_query_usage
 
    options_technical_flags_usage                 "         : "
 }
@@ -91,6 +90,11 @@ Usage:
    Otherwise mulle-ai-api-toc falls back to its generic
    prompt.
 
+   When an index.md already exists, the change since it was last committed is
+   classified as none/patch/minor/major. patch and minor update the existing
+   file from the diff alone; major (or a first-time run) does a full analysis.
+   A "none" result does nothing at all.
+
 Flags:
 EOF
    print_flags | LC_ALL=C sort >&2
@@ -99,7 +103,7 @@ EOF
 }
 
 
-PROMPT=$(cat <<'EOF'
+PROMPT_FULL=$(cat <<'EOF'
 You are an AI assistant that helps other AIs find the information they need
 without overloading their awareness with excessive text length:
 
@@ -268,16 +272,134 @@ which is: Use 3-space indent, Allman braces, aligned declarations, and C89 var r
   - `mulle-allocator`
 
 
-## 8. Shortcut
-
-If a index.md already exists. Figure out when it was committed. Then you need
-to consider only the changes since that commit.
-
 EOF
 )
 
-ai::config::r_prompt_preamble
-PROMPT="${RVAL}${PROMPT}"
+
+r_build_delta_prompt()
+{
+   local scope="$1"
+   local baseline="$2"
+   local index_file="$3"
+
+   local scope_instructions
+   local stat
+   local diff
+   local current
+
+   ai::change::r_scope_instructions "${scope}"
+   scope_instructions="${RVAL}"
+
+   ai::change::r_change_stat "${baseline}" src include "*.h" "*.hpp" README.md
+   stat="${RVAL}"
+
+   ai::change::r_diff "${baseline}" "*.h" "*.hpp"
+   diff="${RVAL}"
+
+   current="$(cat "${index_file}")"
+
+   cat <<EOF
+You are updating an existing \`${index_file}\`.
+
+The file below is the CURRENT, authoritative version. Apply ONLY the changes
+implied by the diff since it was written. Do not re-read the whole repository.
+
+Change scope: ${scope}
+${scope_instructions}
+
+Rules:
+- Treat the current file as the source of truth. Preserve its structure,
+  headings, ordering and formatting. Aim for a small diff.
+- patch: there is no new public API. Only correct or extend existing
+  descriptions. Do not add or remove symbols or sections.
+- minor: add only the new public symbols that actually appear in the diff.
+  Leave everything unrelated untouched.
+- Every function signature, struct or type name you write MUST be copied
+  verbatim from the headers. Do not write signatures from memory.
+- Read only the specific headers named in the diff if you need more detail.
+- Write the updated file in place at \`${index_file}\`.
+
+=== CURRENT \`${index_file}\` ===
+${current}
+
+=== CHANGES SINCE IT WAS WRITTEN (baseline ${baseline}) ===
+${stat}
+
+${diff}
+EOF
+}
+
+
+#
+# Prompt query interface (see PROMPT-QUERY-INTERFACE.md).
+#
+# prompt 0 : api-toc-full  — full (re)generation of asset/dox/api/toc/index.md.
+#                            Self-contained, no placeholders.
+# prompt 1 : api-toc-delta — incremental update of an existing index.md. The
+#                            per-invocation data is represented by the
+#                            {{SCOPE}} / {{SCOPE_INSTRUCTIONS}} / {{INDEX_FILE}} /
+#                            {{CURRENT_INDEX}} / {{BASELINE}} / {{CHANGE_STAT}} /
+#                            {{DIFF}} placeholders (filled by r_build_delta_prompt
+#                            in normal operation).
+#
+ai_api_toc_prompt_count()
+{
+   printf '2\n'
+}
+
+ai_api_toc_prompt_id()
+{
+   case "$1" in
+      0) printf 'api-toc-full\n' ;;
+      1) printf 'api-toc-delta\n' ;;
+      *) return 1 ;;
+   esac
+}
+
+ai_api_toc_prompt_text()
+{
+   case "$1" in
+      0)
+         printf '%s\n' "${PROMPT_FULL}"
+      ;;
+      1)
+         cat <<'EOF'
+You are updating an existing `{{INDEX_FILE}}`.
+
+The file below is the CURRENT, authoritative version. Apply ONLY the changes
+implied by the diff since it was written. Do not re-read the whole repository.
+
+Change scope: {{SCOPE}}
+{{SCOPE_INSTRUCTIONS}}
+
+Rules:
+- Treat the current file as the source of truth. Preserve its structure,
+  headings, ordering and formatting. Aim for a small diff.
+- patch: there is no new public API. Only correct or extend existing
+  descriptions. Do not add or remove symbols or sections.
+- minor: add only the new public symbols that actually appear in the diff.
+  Leave everything unrelated untouched.
+- Every function signature, struct or type name you write MUST be copied
+  verbatim from the headers. Do not write signatures from memory.
+- Read only the specific headers named in the diff if you need more detail.
+- Write the updated file in place at `{{INDEX_FILE}}`.
+
+=== CURRENT `{{INDEX_FILE}}` ===
+{{CURRENT_INDEX}}
+
+=== CHANGES SINCE IT WAS WRITTEN (baseline {{BASELINE}}) ===
+{{CHANGE_STAT}}
+
+{{DIFF}}
+EOF
+      ;;
+      *)
+         return 1
+      ;;
+   esac
+}
+
+
 ai_api_toc()
 {
    local r_stream_flags
@@ -285,9 +407,22 @@ ai_api_toc()
    ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
    r_stream_flags="${RVAL}"
 
+   # The delta prompt embeds the source/header diff and can exceed the kernel
+   # argv limit (E2BIG, "Argument list too long"). Pass it via a temp file with
+   # the @path syntax, as mulle-ai-certify does.
+   local prompt_file
+   r_make_tmp_file "api-toc-prompt"
+   prompt_file="${RVAL}"
+   printf '%s\n%s' "$*" "${PROMPT}" > "${prompt_file}"
+
    exekutor ${MULLE_AI} ${MULLE_AI_FLAGS} \
                      ${r_stream_flags} \
-                     "$*"$'\n'"${PROMPT}"
+                     "@${prompt_file}"
+   local rval=$?
+
+   remove_file_if_present "${prompt_file}"
+
+   return ${rval}
 }
 
 
@@ -299,6 +434,9 @@ main()
    #
    local OPTION_STREAM
    local OPTION_SILENT=--silent
+   local OPTION_SCOPE=""
+   local OPTION_SINCE=""
+   local OPTION_FULL='NO'
 
    while [ $# -ne 0 ]
    do
@@ -309,8 +447,26 @@ main()
       fi
 
       case "$1" in
-         -f|--force)
+         -f|--force|--full)
             MULLE_FLAG_MAGNUM_FORCE='YES'
+            OPTION_FULL='YES'
+         ;;
+
+         --scope)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            ai::change::r_normalize_scope "$1"
+            OPTION_SCOPE="${RVAL}"
+         ;;
+
+         --since)
+            [ $# -eq 1 ] && usage "missing argument to $1"
+            shift
+            OPTION_SINCE="$1"
+         ;;
+
+         --print-prompt|--prompt|--prompt-id|--prompt-count)
+            ai::config::handle_prompt_query "ai_api_toc" "$@" && exit 0
          ;;
 
          -h*|--help|help)
@@ -369,16 +525,56 @@ main()
    fi
 
    r_mkdir_parent_if_missing "asset/dox/api/toc/index.md"
-   ai_api_toc
 
-   # its easier to get the AI to write the file, then deal with the verbosity
-   #
-   # text="$(ai_api_toc)"
-   # if [ -z "${text}" ]
-   # then
-   #    fail "No response"
-   # fi
-   # redirect_exekutor "asset/dox/api/toc/index.md"  printf "%s\n" "${text}"
+   local index_file="asset/dox/api/toc/index.md"
+   local baseline=""
+   local scope=""
+   local prompt
+
+   if [ "${OPTION_FULL}" != 'YES' ] && [ -f "${index_file}" ]
+   then
+      if [ -n "${OPTION_SINCE}" ]
+      then
+         baseline="${OPTION_SINCE}"
+      else
+         ai::change::r_baseline_for "${index_file}"
+         baseline="${RVAL}"
+      fi
+
+      if [ -n "${OPTION_SCOPE}" ]
+      then
+         scope="${OPTION_SCOPE}"
+      else
+         ai::change::r_scope "${baseline}" src include "*.h" "*.hpp" README.md
+         scope="${RVAL}"
+      fi
+   fi
+
+   # no existing file, or forced: do a full analysis
+   if [ -z "${scope}" ]
+   then
+      scope="major"
+   fi
+
+   if [ "${scope}" = 'none' ] && [ "${OPTION_FULL}" != 'YES' ]
+   then
+      log_info "\"${index_file}\" is up to date (no API-relevant changes since ${baseline})"
+      return 0
+   fi
+
+   ai::config::r_prompt_preamble
+   local preamble="${RVAL}"
+
+   if [ "${scope}" = 'major' ] || [ "${OPTION_FULL}" = 'YES' ] || [ -z "${baseline}" ]
+   then
+      log_info "Writing \"${index_file}\" with a full analysis"
+      prompt="${preamble}${PROMPT_FULL}"
+   else
+      log_info "Updating \"${index_file}\" from a ${scope} change since ${baseline}"
+      prompt="${preamble}$(r_build_delta_prompt "${scope}" "${baseline}" "${index_file}")"
+   fi
+
+   ai_api_toc "${prompt}"
 }
 
 main "$@"

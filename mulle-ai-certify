@@ -62,6 +62,7 @@ print_flags()
 {
    printf "   -f                      : force (don't ask for confirmation)\n"
    printf "   --dry-run               : show what would be sent, don't call AI\n"
+   ai::config::prompt_query_usage
    ai::config::print_flags_usage
    options_technical_flags_usage \
                 "                   : "
@@ -211,6 +212,40 @@ REJECTED
 Output ONLY one of the above blocks. No other text.'
 
 
+#
+# Prompt query interface (see PROMPT-QUERY-INTERFACE.md).
+#
+# prompt 0 : certify — adversarial task-completion review. The per-invocation
+#            task description and execution log are represented by the
+#            {{TASK_DESCRIPTION}} / {{EXECUTION_LOG}} placeholders.
+#
+ai_certify_prompt_count()
+{
+   printf '1\n'
+}
+
+ai_certify_prompt_id()
+{
+   case "$1" in
+      0) printf 'certify\n' ;;
+      *) return 1 ;;
+   esac
+}
+
+ai_certify_prompt_text()
+{
+   case "$1" in
+      0)
+         printf '%s\n\n## TASK DESCRIPTION\n\n%s\n\n## EXECUTION LOG\n\n%s\n' \
+            "${PROMPT_TEXT}" '{{TASK_DESCRIPTION}}' '{{EXECUTION_LOG}}'
+      ;;
+      *)
+         return 1
+      ;;
+   esac
+}
+
+
 main()
 {
    local OPTION_FORCE='NO'
@@ -232,6 +267,10 @@ main()
 
          --dry-run)
             OPTION_DRY_RUN='YES'
+         ;;
+
+         --print-prompt|--prompt|--prompt-id|--prompt-count)
+            ai::config::handle_prompt_query "ai_certify" "$@" && exit 0
          ;;
 
          --select-model)
