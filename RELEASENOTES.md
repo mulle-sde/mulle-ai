@@ -1,8 +1,23 @@
 ### 4.5.1
 
 
-* mulle-project-all now evaluates --if condition before creating temp files
-* improved performance by skipping unnecessary work for filtered items
+* mulle-ai-project-version now skips the version bump (and the AI run) when
+  commits since the last tag only changed documentation, the build system or
+  tests; only actual source code changes below `PROJECT_SOURCE_DIR` warrant a bump
+* mulle-ai-commit passes large prompts as a temporary @file reference instead of
+  an argv element, avoiding the E2BIG "Argument list too long" failure on big
+  staged diffs
+* Stop treating README.md as part of the changed API scope in mulle-ai-api-toc
+
+feature: add reusable prompt interface and incremental change detection
+
+* new prompt-query interface (`--print-prompt`, `--prompt`, `--prompt-id`, `--prompt-count`) lets a running agent reuse each tool's static prompt templates instead of spawning a fresh model
+* add change-scope detection (none/patch/minor/major) so api-toc and howto bundles update from a diff since the artifact was last written instead of a full repository analysis
+* `mulle-ai-howto-refresh` now refreshes only bundles whose sources changed, with `--all`/`--changed-only` to control it
+* `mulle-ai-commit` uses a compact prompt for small diffs and truncates large diffs to a configurable line limit
+* `mulle-ai-untracked-files` embeds a file catalog (sizes plus small text contents) directly in the prompt
+* `mulle-ai-project-version` lets the AI bump the version by reading README/sources/tags, and gains `--model`, `--provider` and `--select-model`
+* `mulle-ai-api-toc` and `mulle-ai-howto-bundle` gain `--scope`/`--since`, and api-toc passes the prompt via a temp file to avoid E2BIG
 
 ## 4.5.0
 
