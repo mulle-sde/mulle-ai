@@ -91,6 +91,11 @@ Usage:
    If the version was already bumped past the last git tag, nothing is done
    and "Already bumped" is logged instead.
 
+   If the commits since the last git tag only changed documentation, the build
+   system or tests, nothing is done either. Source code is taken from
+   PROJECT_SOURCE_DIR when it exists, otherwise from the whole repository,
+   ignoring documentation, the build system and tests.
+
    Arguments:
       additional text : extra instructions appended to the AI prompt, for
                         example release notes guidance or things to look out
@@ -147,7 +152,10 @@ Examine the commit messages Then change the version according to:
 
 * `mulle-project-version --increment-major --write` for breaking changes (unless the old major is zero, do not increment the major is zero, increment minor installed)
 * `mulle-project-version --increment-minor --write` for added functionality
-* `mulle-project-version --increment-patch --write` for just build system maintenance and documentation and wording and bug fixes
+* `mulle-project-version --increment-patch --write` for bug fixes and other actual source code changes
+
+Documentation, build system and test-only changes do not warrant a version
+bump by themselves.
 
 ## Update cola/properties.plist
 
@@ -182,6 +190,68 @@ ai_version_prompt_text()
       0) printf "%s\n" "${PROMPT_TEXT}" ;;
       *) return 1 ;;
    esac
+}
+
+
+r_project_source_dir()
+{
+   log_entry "r_project_source_dir"
+
+   local src
+
+   src="${PROJECT_SOURCE_DIR}"
+   if [ -z "${src}" ]
+   then
+      src="`mulle-env environment get PROJECT_SOURCE_DIR 2> /dev/null`"
+   fi
+
+   RVAL="${src:-src}"
+}
+
+
+r_version_scope()
+{
+   log_entry "r_version_scope" "$@"
+
+   local baseline="$1"
+   local source_dir="$2"
+
+   if [ -d "${source_dir}" ]
+   then
+      ai::change::r_scope "${baseline}" "${source_dir}"
+      return
+   fi
+
+   ai::change::r_scope "${baseline}" "." \
+      ":(exclude)*.md" \
+      ":(exclude)*.rst" \
+      ":(exclude)*.txt" \
+      ":(exclude)*.adoc" \
+      ":(exclude)doc/**" \
+      ":(exclude)docs/**" \
+      ":(exclude)dox/**" \
+      ":(exclude)man/**" \
+      ":(exclude)test/**" \
+      ":(exclude)tests/**" \
+      ":(exclude)spec/**" \
+      ":(exclude)t/**" \
+      ":(exclude)build/**" \
+      ":(exclude)cmake/**" \
+      ":(exclude).github/**" \
+      ":(exclude)CMakeLists.txt" \
+      ":(exclude)*.cmake" \
+      ":(exclude)Makefile*" \
+      ":(exclude)makefile*" \
+      ":(exclude)GNUmakefile*" \
+      ":(exclude)*.mk" \
+      ":(exclude)configure*" \
+      ":(exclude)*.yml" \
+      ":(exclude)*.yaml" \
+      ":(exclude)LICENSE*" \
+      ":(exclude)README*" \
+      ":(exclude)CHANGELOG*" \
+      ":(exclude)RELEASENOTES*" \
+      ":(exclude).gitignore"
 }
 
 
@@ -270,28 +340,56 @@ main()
 
    options_setup_trace "${MULLE_TRACE}" && set -x
 
+   local version_diff
+   local last_tag
+   local scope
+   local source_dir
+
+   version_diff="`mulle-project-version diff`"
+
+   if [ "${version_diff}" != 'none' ]
+   then
+      log_info "Already bumped"
+      return 0
+   fi
+
+   ai::change::r_last_release_tag
+   last_tag="${RVAL}"
+
+   if [ -n "${last_tag}" ]
+   then
+      r_project_source_dir
+      source_dir="${RVAL}"
+
+      r_version_scope "${last_tag}" "${source_dir}"
+      scope="${RVAL}"
+
+      if [ "${scope}" = 'none' ]
+      then
+         if [ -d "${source_dir}" ]
+         then
+            log_info "No source code changes in \"${source_dir}\" since ${last_tag}, no version bump needed"
+         else
+            log_info "No source code changes since ${last_tag}, no version bump needed"
+         fi
+         return 0
+      fi
+   fi
+
    local prompt
-   
+
    r_generate_ai_prompt "${PROMPT_TEXT}" "$@"
    prompt="${RVAL}"
 
    ai::config::r_prompt_preamble
    prompt="${RVAL}${prompt}"
-   
-   case "`mulle-project-version diff`" in
-      'none')
-         local r_stream_flags
 
-         ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "" ""
-         r_stream_flags="${RVAL}"
+   local r_stream_flags
 
-         exekutor "${MULLE_AI}" ${MULLE_AI_FLAGS} ${r_stream_flags} "${prompt}"
-      ;;
+   ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "" ""
+   r_stream_flags="${RVAL}"
 
-      *)
-         log_info "Already bumped"
-      ;;
-   esac
+   exekutor "${MULLE_AI}" ${MULLE_AI_FLAGS} ${r_stream_flags} "${prompt}"
 }
 
 main "$@"

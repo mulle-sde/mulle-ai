@@ -290,7 +290,7 @@ r_build_delta_prompt()
    ai::change::r_scope_instructions "${scope}"
    scope_instructions="${RVAL}"
 
-   ai::change::r_change_stat "${baseline}" src include "*.h" "*.hpp" README.md
+   ai::change::r_change_stat "${baseline}" src include "*.h" "*.hpp"
    stat="${RVAL}"
 
    ai::change::r_diff "${baseline}" "*.h" "*.hpp"
@@ -545,7 +545,7 @@ main()
       then
          scope="${OPTION_SCOPE}"
       else
-         ai::change::r_scope "${baseline}" src include "*.h" "*.hpp" README.md
+         ai::change::r_scope "${baseline}" src include "*.h" "*.hpp"
          scope="${RVAL}"
       fi
    fi

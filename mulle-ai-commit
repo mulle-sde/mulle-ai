@@ -347,9 +347,9 @@ r_generate_ai_prompt()
 
    if [ -n "${previous_msg}" ]
    then
-      printf -v prompt "%q" "${preamble}${brief}"$'\n'"${user_args}"$'\n\nPrevious attempt:\n'"${previous_msg}"$'\n\nUser feedback: '"${feedback}"$'\n\nIMPORTANT: Surround your commit message with --------- separator lines as shown in the instructions above.'
+      printf -v prompt "%s" "${preamble}${brief}"$'\n'"${user_args}"$'\n\nPrevious attempt:\n'"${previous_msg}"$'\n\nUser feedback: '"${feedback}"$'\n\nIMPORTANT: Surround your commit message with --------- separator lines as shown in the instructions above.'
    else
-      printf -v prompt "%q" "${preamble}${brief}"$'\n'"${user_args}"$'\n\nIMPORTANT: Surround your commit message with --------- separator lines as shown in the instructions above.'
+      printf -v prompt "%s" "${preamble}${brief}"$'\n'"${user_args}"$'\n\nIMPORTANT: Surround your commit message with --------- separator lines as shown in the instructions above.'
    fi
 
    RVAL="${prompt}"
@@ -365,13 +365,35 @@ r_call_ai_for_commit_message()
 
    local raw_output
    local commit_msg
+   local prompt_file
+   local prompt_bytes
+   local argv_prompt
 
    local r_stream_flags
 
    ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "" ""
    r_stream_flags="${RVAL}"
 
-   raw_output=$(rexekutor ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "${prompt}" 2> "${stderr_file}")
+   # A single argv element is capped at MAX_ARG_STRLEN (128 KB by default). A
+   # large staged diff easily exceeds it, so the AI invocation dies with E2BIG
+   # ("Argument list too long") before it even starts. Pass big prompts to the
+   # AI as a file reference (@file) instead of as an argument.
+   prompt_bytes=$(printf "%s" "${prompt}" | wc -c | tr -d '[:space:]')
+   if [ "${prompt_bytes}" -gt "${MULLE_AI_COMMIT_PROMPT_ARGV_MAX:-2000}" ]
+   then
+      r_make_tmp_file "ai-commit-prompt"
+      prompt_file="${RVAL}"
+      printf "%s" "${prompt}" > "${prompt_file}"
+      argv_prompt="@${prompt_file}"
+   else
+      argv_prompt="${prompt}"
+   fi
+
+   raw_output=$(rexekutor ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "${argv_prompt}" 2> "${stderr_file}")
+   if [ -n "${prompt_file}" ]
+   then
+      remove_file_if_present "${prompt_file}"
+   fi
    commit_msg=$(printf "%s\n" "${raw_output}" | sed -n '/^---------/,/^---------/p' | sed '1d;$d')
 
    RVAL="${commit_msg}"
