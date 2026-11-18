@@ -133,6 +133,11 @@ Usage:
    committed are refreshed; unchanged bundles are skipped. Use --all to
    regenerate everything regardless.
 
+   Existing howto files without frontmatter are rewritten in place with the
+   portable note frontmatter (date, updated, role, topic, member, summary,
+   keywords). This happens unconditionally, also for bundles that are skipped.
+   The body is preserved and the legacy keywords comment stays.
+
 Flags:
 EOF
    print_flags | LC_ALL=C sort >&2
@@ -292,6 +297,266 @@ r_default_topic_from_project()
    [ -n "${name}" ] || fail "could not derive default topic from project name"
 
    RVAL="${name}"
+}
+
+
+#
+# Frontmatter normalization
+#
+# Legacy howto files keep their keywords in an HTML comment and carry no
+# frontmatter. Rewrite them in place to the portable note format, leaving the
+# body untouched. This is unconditional: no flag, no prompt, no force.
+#
+r_howto_has_frontmatter()
+{
+   [ -f "$1" ] || return 1
+
+   [ "$(head -1 "$1")" = '---' ]
+}
+
+
+#
+# First suitable body paragraph, collapsed to one line and truncated to a
+# triage length. Headings, comments, quotes, lists, tables and code fences are
+# skipped on purpose: they are structure, not a summary.
+#
+r_howto_summary()
+{
+   local file="$1"
+
+   RVAL="$(awk '
+      function emit( s)
+      {
+         gsub( /[[:space:]]+/, " ", s)
+         sub( /^ /, "", s)
+         sub( / $/, "", s)
+
+         if( s == "")
+            return
+
+         if( length( s) > 160)
+         {
+            s = substr( s, 1, 157)
+            sub( / [^ ]*$/, "", s)
+            s = s "..."
+         }
+
+         print s
+         para = ""
+         done = 1
+         exit
+      }
+
+      # a fragment such as "Run test with:" is a lead-in, not a summary
+      function flush( p)
+      {
+         if( length( p) < 24 || p ~ /:$/)
+         {
+            para = ""
+            return
+         }
+
+         emit( p)
+      }
+
+      BEGIN { fence = 0; para = "" }
+
+      {
+         if( $0 ~ /^[[:space:]]*(```|~~~)/) { fence = ! fence; para = ""; next }
+         if( fence) next
+         if( $0 ~ /^[[:space:]]*(-{3,}|={3,}|\*{3,})[[:space:]]*$/) next
+         if( $0 ~ /^[[:space:]]*$/)         { if( para != "") flush( para); next }
+         if( $0 ~ /^[[:space:]]*#/)         { para = ""; next }
+         if( $0 ~ /^[[:space:]]*<!--/)      next
+         if( $0 ~ /^[[:space:]]*>/)         { para = ""; next }
+         if( $0 ~ /^[[:space:]]*([-*+]|[0-9]+\.)[[:space:]]/) next
+         if( $0 ~ /^[[:space:]]*\|/)        next
+         # indented text continues a list item or a code block
+         if( $0 ~ /^[[:space:]]/)           next
+
+         if( para == "")
+            para = $0
+         else
+            para = para " " $0
+
+         if( length( para) > 300)
+            flush( para)
+      }
+
+      END { if( para != "" && ! done) flush( para) }
+   ' "${file}")"
+}
+
+
+#
+# Keywords from the legacy HTML comment, lowercased. The comment stays in the
+# body, so a downgrade to older mulle-sde versions keeps working.
+#
+r_howto_keywords()
+{
+   local file="$1"
+
+   RVAL="$(awk '
+      /<!--[[:space:]]*[Kk]eywords:/ {
+         line = $0
+         sub( /.*<!--[[:space:]]*[Kk]eywords:[[:space:]]*/, "", line)
+         sub( /-->.*/, "", line)
+         gsub( /[[:space:]]+/, " ", line)
+         sub( /^ /, "", line)
+         sub( / $/, "", line)
+         print tolower( line)
+         exit
+      }
+   ' "${file}")"
+}
+
+
+#
+# Creation and modification date from git, with the file itself as fallback.
+# Returns "<created>;<updated>" so no second global is needed.
+#
+r_howto_dates()
+{
+   local file="$1"
+   local created
+   local updated
+
+   updated="$(rexekutor git log -1 --format=%ad --date=short -- "${file}" 2> /dev/null)"
+   created="$(rexekutor git log --diff-filter=A --format=%ad --date=short -- "${file}" 2> /dev/null | tail -1)"
+
+   [ -n "${updated}" ] || updated="${created}"
+   [ -n "${created}" ] || created="${updated}"
+   [ -n "${updated}" ] || updated="$(date '+%Y-%m-%d')"
+   [ -n "${created}" ] || created="${updated}"
+
+   RVAL="${created};${updated}"
+}
+
+
+normalize_howto_file()
+{
+   local role="$1"
+   local topic="$2"
+   local member="$3"
+   local file="$4"
+
+   local summary
+   local keywords
+   local dates
+   local created
+   local updated
+   local tmp
+
+   r_howto_has_frontmatter "${file}" && return 0
+
+   if [ "${OPTION_PRINT_PLAN}" = 'YES' ]
+   then
+      log_info "would add frontmatter to ${file}"
+      return 0
+   fi
+
+   r_howto_summary "${file}"
+   summary="${RVAL}"
+
+   r_howto_keywords "${file}"
+   keywords="${RVAL}"
+
+   r_howto_dates "${file}"
+   dates="${RVAL}"
+   created="${dates%%;*}"
+   updated="${dates#*;}"
+
+   #
+   # cp -p so the frontmatter rewrite does not change the file mode, then
+   # truncate the copy in place. mv only happens once the block is complete.
+   #
+   tmp="${file}.frontmatter.$$"
+   cp -p "${file}" "${tmp}" || fail "could not create ${tmp}"
+
+   {
+      printf '%s\n' '---'
+      [ -n "${created}" ] && printf 'date: %s\n' "${created}"
+      [ -n "${updated}" ] && printf 'updated: %s\n' "${updated}"
+      [ -n "${role}" ] && printf 'role: %s\n' "${role}"
+      [ -n "${topic}" ] && printf 'topic: %s\n' "${topic}"
+      [ -n "${member}" ] && printf 'member: %s\n' "${member}"
+      [ -n "${summary}" ] && printf 'summary: %s\n' "${summary}"
+      [ -n "${keywords}" ] && printf 'keywords: %s\n' "${keywords}"
+      printf '%s\n' '---'
+      cat "${file}"
+   } > "${tmp}" || { rm -f "${tmp}"; fail "could not write ${tmp}"; }
+
+   exekutor mv -f "${tmp}" "${file}"
+}
+
+
+#
+# Walk a howto tree and normalize every file that still lacks frontmatter.
+# Layout mirrors mulle-sde: <role>/<topic>/<member>.md, <role>/<topic>.md and
+# flat <topic>.md files at the root.
+#
+normalize_howto_tree()
+{
+   local howto_dir="$1"
+   local file
+   local relpath
+   local role
+   local rest
+   local topic
+   local member
+   local count=0
+
+   [ -d "${howto_dir}" ] || return 0
+
+   while IFS= read -r file
+   do
+      [ -n "${file}" ] || continue
+      r_howto_has_frontmatter "${file}" && continue
+
+      relpath="${file#${howto_dir}/}"
+      case "${relpath}" in
+         */*)
+            role="${relpath%%/*}"
+            rest="${relpath#*/}"
+         ;;
+
+         *)
+            role=""
+            rest="${relpath}"
+         ;;
+      esac
+
+      case "${rest}" in
+         */*)
+            topic="${rest%%/*}"
+            member="${rest#${topic}/}"
+            member="${member%.md}"
+         ;;
+
+         *.md)
+            topic="${rest%.md}"
+            member="index"
+         ;;
+
+         *)
+            continue
+         ;;
+      esac
+
+      normalize_howto_file "${role}" "${topic}" "${member}" "${file}"
+      count=$(( count + 1 ))
+   done <<EOF
+$(find "${howto_dir}" -type f -name '*.md' 2> /dev/null | LC_ALL=C sort)
+EOF
+
+   [ "${count}" -eq 0 ] && return 0
+
+   if [ "${OPTION_PRINT_PLAN}" = 'YES' ]
+   then
+      log_info "would add frontmatter to ${count} howto file(s) in ${howto_dir}"
+   else
+      log_info "added frontmatter to ${count} howto file(s) in ${howto_dir}"
+   fi
 }
 
 
@@ -635,6 +900,12 @@ main()
    fi
 
    print_plan_or_run "${bundle_tool}" "${OPTION_OUTPUT_DIR}" "${source_asset_dir}" "${OPTION_FORCE}"
+
+   normalize_howto_tree "${source_asset_dir}/howto"
+   if [ "${OPTION_OUTPUT_DIR}" != "${source_asset_dir}" ]
+   then
+      normalize_howto_tree "${OPTION_OUTPUT_DIR}/howto"
+   fi
 }
 
 

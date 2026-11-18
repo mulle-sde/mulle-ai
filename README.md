@@ -34,6 +34,12 @@ shared base-library bundles, or command help. In practice that means:
 - prefer local workflows, local pitfalls, local file references, and local API usage
 - keep debugger/verifier/doc-writer output minimal when the repository adds no real local knowledge
 - use manifests or explicit `--roles` for weaker-signal roles such as `doc-writer`
+- open `index.md` with a concrete one-line teaser; its first characters become
+  the TOC and subscription-list summary, so do not spend them on
+  "Use this topic when..." framing
+- choose keywords from the store-wide `mulle-howto show keywords` vocabulary
+  first, and add only lowercase subject/domain tags rather than provenance,
+  role, topic, or library names
 
 `mulle-ai-howto-refresh` now defaults first-time bootstrap to:
 

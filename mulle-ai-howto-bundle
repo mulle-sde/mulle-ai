@@ -274,7 +274,12 @@ Use sources in this order of priority:
   replacing the table with prose.
 - Keep existing checklist/bullet shapes when they are still correct; extend them
   minimally instead of rewriting the whole section.
-- Put a keywords HTML comment at the top of each generated file. Do not duplicate role, topic, library in the keywords.
+- Put a keywords HTML comment at the top of each generated file. Use the known
+  keyword list from the request as the starter vocabulary. Prefer an existing
+  keyword when it fits; add a new lowercase subject/domain keyword only when
+  none of the known keywords describes the local material. Do not duplicate
+  role, topic, library, or provenance such as dependency in the keywords.
+  Prefer subject tags such as graphics, c, math, geometry, or networking.
 - If an iOS/UIKit/AppKit comparison clarifies usage, include it briefly and label
   it as a comparison, not an equivalence.
 - Prefer patterns demonstrated by demos/tests over speculative advice.
@@ -304,7 +309,15 @@ Use sources in this order of priority:
 
 ### \`index.md\`
 
-- explain when to use the topic
+- open with a one-sentence teaser as the first body paragraph after the H1:
+  lead with the concrete local subject, API family, failure mode, or decision.
+  This line is reused as the TOC and subscription-list summary, so front-load
+  distinctive terms. Keep it under 120 characters.
+- never open the teaser with meta framing such as "Use this topic when",
+  "Use this bundle when", "This topic covers", "This document describes",
+  "Read this when", or similar phrases. Spend the first characters on the
+  local subject itself.
+- then explain when to use the topic
 - give an \`Understand first\` command block
 - list the most relevant local references
 - explain the primary local workflow or local delta for this role/topic
@@ -357,6 +370,9 @@ is preferred over padding.
 ## Style
 
 - Follow the repository's existing howto tone and file layout.
+- The first body paragraph of \`index.md\` is the summary other agents see in
+  TOCs and subscription lists. Start it with the local subject, not with
+  "Use this topic when", "This bundle", or other meta framing.
 - Use markdown.
 - Use fenced \`bash\` blocks for commands.
 - Keep code snippets short and idiomatic for the project.
@@ -572,6 +588,32 @@ r_requested_file_paths()
 }
 
 
+r_known_keywords()
+{
+   local howto
+   local keywords
+
+   keywords=""
+   howto="$(command -v mulle-howto 2>/dev/null)"
+   if [ -n "${howto}" ]
+   then
+      keywords="$("${howto}" show keywords 2>/dev/null)"
+   fi
+
+   if [ -z "${keywords}" ] && command -v mulle-sde >/dev/null 2>&1
+   then
+      keywords="$(mulle-sde howto keywords 2>/dev/null)"
+   fi
+
+   if [ -z "${keywords}" ]
+   then
+      keywords="(none found)"
+   fi
+
+   RVAL="${keywords}"
+}
+
+
 r_generate_request()
 {
    local asset_dir="$1"
@@ -587,10 +629,14 @@ r_generate_request()
    local header_paths="${11}"
    local demo_paths="${12}"
    local test_paths="${13}"
+   local known_keywords
    local requested_paths
 
    r_requested_file_paths "${asset_dir}" "${role}" "${topic}" "${stems}"
    requested_paths="${RVAL}"
+
+   r_known_keywords
+   known_keywords="${RVAL}"
 
    cat <<EOF
 Target asset directory: ${asset_dir}
@@ -606,8 +652,15 @@ Observed public header paths: ${header_paths}
 Observed demo/example paths: ${demo_paths}
 Observed test paths: ${test_paths}
 
+Known keywords from other howto brains:
+${known_keywords}
+
 Create or update exactly these files:
 ${requested_paths}
+Use the known keyword list as the starter vocabulary for keywords comments.
+Prefer an existing keyword when it fits. Add a new lowercase subject/domain
+keyword only when no known keyword describes the local material. Do not use
+provenance tags such as dependency, role names, topic names, or library names.
 The repository already contains the source material. Use demos, tests, API docs,
 README files, TOC docs, and nearby howto bundles to synthesize the bundle.
 If \`${source_asset_dir}/howto/${role}/${topic}/\` exists, anchor on it first and
@@ -665,6 +718,12 @@ Rules:
 - minor: document only the new symbols or behavior that appear in the diff.
 - Keep the bundle narrow and repository-specific. Do not restate generic
   mulle-sde workflows or shared howtos.
+- If you edit \`index.md\`, preserve its opening teaser paragraph. If it lacks
+  one, add a short, concrete teaser before the "when to use" prose; never open
+  with "Use this topic when", "This bundle", or similar meta framing.
+- If you touch keywords comments, prefer the known keyword list from the
+  request. Keep keywords as lowercase subject/domain tags, not provenance,
+  role, topic, or library names.
 - Never invent API, behavior or commands that are not supported by the diff or
   the current bundle.
 - Write the files directly. Do not print prose to stdout.
@@ -688,12 +747,16 @@ r_generate_delta_request()
    local stem
    local file
    local current=""
+   local known_keywords
    local requested_paths
    local stat
    local diff
 
    r_requested_file_paths "${asset_dir}" "${role}" "${topic}" "${stems}"
    requested_paths="${RVAL}"
+
+   r_known_keywords
+   known_keywords="${RVAL}"
 
    for stem in ${stems}
    do
@@ -732,6 +795,12 @@ Baseline: ${baseline}
 
 Create or update exactly these files:
 ${requested_paths}
+If the changes affect keywords comments, reuse known keywords first. Add a new
+lowercase subject/domain keyword only when no known keyword fits. Do not use
+provenance tags such as dependency, role names, topic names, or library names.
+
+Known keywords from other howto brains:
+${known_keywords}
 
 === CURRENT BUNDLE FILES ===
 ${current}
