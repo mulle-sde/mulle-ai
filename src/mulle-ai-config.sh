@@ -97,7 +97,7 @@ ai::config::_r_flags_for_provider()
    local effort="$3"
 
    case "${provider}" in
-      opencode)
+      opencode*)
          # opencode run [message...]
          #   --model/-m   provider/model
          #   --auto       auto-approve permissions not explicitly denied
@@ -396,11 +396,11 @@ ai::config::r_select_model()
    provider="${MULLE_AI_PROVIDER:-${MULLE_AI_PROVIDER_DEFAULT}}"
 
    case "${provider}" in
-      opencode)
-         all_models="$(opencode models 2>/dev/null \
+      opencode*)
+         all_models="$("${provider}" models 2>/dev/null \
                      | grep -v '\-free$' \
                      | { if [ ! -z "${filter}" ]; then grep "${filter}"; else cat; fi; } \
-                     | sort )" || fail "Failed to list opencode models"
+                     | sort )" || fail "Failed to list ${provider} models"
       ;;
 
       *)
