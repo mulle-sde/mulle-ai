@@ -96,6 +96,9 @@ Usage:
    PROJECT_SOURCE_DIR when it exists, otherwise from the whole repository,
    ignoring documentation, the build system and tests.
 
+   The AI call is killed after MULLE_AI_TIMEOUT seconds (default 300), so a
+   stuck agent cannot stall a release.
+
    Arguments:
       additional text : extra instructions appended to the AI prompt, for
                         example release notes guidance or things to look out
@@ -113,6 +116,22 @@ EOF
 
 
 PROMPT_TEXT='I need you to prepare this repository for release.
+
+## Scope - read this first
+
+Work only inside the current directory, which is the project root. If you need
+the source of a dependency, look in the sibling directories of the workspace
+(one or two levels up, e.g. `../mulle-allocator` or `../../mulle-c/mulle-allocator`).
+
+Never search outside it: no `grep -rn ... /`, no `find /`, no `/usr`, `/opt`,
+`/home` or `~` as a search root. Always pass an explicit relative directory:
+
+   grep -rn "symbol" .          # good
+   find . -name "*.h"           # good
+   grep -rn "symbol" /          # FORBIDDEN - scans the whole machine
+
+Also keep every command fast. If a search takes more than a minute, it is
+searching too broadly - stop it and narrow the path instead of letting it run.
 
 Get familiar with the project, read the README.md and peruse some sources
 to understand what this project is about
@@ -148,6 +167,11 @@ If there are no commits all would be fine.
 
 Peruse the git log until you find the tag.
 Examine the commit messages Then change the version according to:
+
+Decide from the commit messages. Do not audit dependency headers, trace
+includes, or try to prove that a refactor is non-breaking - that is out of
+scope here and the dependency sources may not even be present. If the commits
+only refactor, fix bugs or change the build, bump patch.
 
 
 * `mulle-project-version --increment-major --write` for breaking changes (unless the old major is zero, do not increment the major is zero, increment minor installed)
@@ -389,7 +413,41 @@ main()
    ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "" ""
    r_stream_flags="${RVAL}"
 
-   exekutor "${MULLE_AI}" ${MULLE_AI_FLAGS} ${r_stream_flags} "${prompt}"
+   # A wedged AI session (e.g. a runaway `grep -rn ... /`) must not stall a
+   # release indefinitely. Kill it after MULLE_AI_TIMEOUT seconds (default 300).
+   # GNU timeout runs the command in its own process group, so the agent and its
+   # child shells die together; gtimeout is the coreutils name on macOS.
+   local ai_timeout
+   local ai_timeout_command
+   local rc
+
+   ai_timeout="${MULLE_AI_TIMEOUT:-300}"
+
+   ai_timeout_command=""
+   if command -v timeout >/dev/null 2>&1
+   then
+      ai_timeout_command="timeout -k 30 ${ai_timeout}"
+   elif command -v gtimeout >/dev/null 2>&1
+   then
+      ai_timeout_command="gtimeout -k 30 ${ai_timeout}"
+   else
+      log_warning "no 'timeout' or 'gtimeout' found - the AI call is unbounded"
+   fi
+
+   # shellcheck disable=SC2086
+   exekutor ${ai_timeout_command} "${MULLE_AI}" ${MULLE_AI_FLAGS} ${r_stream_flags} "${prompt}"
+   rc=$?
+
+   case "${rc}" in
+      124)
+         log_error "AI call exceeded MULLE_AI_TIMEOUT (${ai_timeout}s) - killed"
+      ;;
+      137)
+         log_error "AI call had to be SIGKILLed after MULLE_AI_TIMEOUT (${ai_timeout}s)"
+      ;;
+   esac
+
+   return ${rc}
 }
 
 main "$@"

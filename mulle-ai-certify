@@ -362,14 +362,26 @@ main()
    prompt_file="${RVAL}"
    printf '%s' "${full_prompt}" > "${prompt_file}"
 
-   raw_output=$(rexekutor ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "@${prompt_file}" 2> "${stderr_file}")
+   local timeout_prefix
+   # subshell: the helper uses RVAL, which must not leak into this function
+   timeout_prefix="$( ai::config::r_timeout_prefix; printf '%s' "${RVAL}" )"
+
+   # shellcheck disable=SC2086
+   raw_output=$(rexekutor ${timeout_prefix} ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "@${prompt_file}" 2> "${stderr_file}")
    local rval=$?
 
    remove_file_if_present "${prompt_file}"
 
    if [ ${rval} -ne 0 ]
    then
-      log_error "AI call failed (exit ${rval})"
+      case "${rval}" in
+         124|137)
+            log_error "AI call exceeded MULLE_AI_TIMEOUT (${MULLE_AI_TIMEOUT:-300}s) - killed"
+         ;;
+         *)
+            log_error "AI call failed (exit ${rval})"
+         ;;
+      esac
       cat "${stderr_file}" >&2
       remove_file_if_present "${stderr_file}"
       return 1

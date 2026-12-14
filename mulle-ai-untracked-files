@@ -250,11 +250,16 @@ r_untracked_catalog()
 ai_add_untracked()
 {
    local r_stream_flags
+   local timeout_prefix
 
    ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "${OPTION_SILENT:+YES}" "${OPTION_STREAM:-off}"
    r_stream_flags="${RVAL}"
 
-   exekutor ${MULLE_AI} ${MULLE_AI_FLAGS} \
+   # subshell: the helper uses RVAL, which must not leak into this function
+   timeout_prefix="$( ai::config::r_timeout_prefix; printf '%s' "${RVAL}" )"
+
+   # shellcheck disable=SC2086
+   exekutor ${timeout_prefix} ${MULLE_AI} ${MULLE_AI_FLAGS} \
                      ${r_stream_flags} \
                      "$*"$'\n'"${PROMPT}"
 }

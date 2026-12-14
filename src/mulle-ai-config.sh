@@ -164,6 +164,34 @@ ai::config::r_stream_flags()
 }
 
 
+# ai::config::r_timeout_prefix
+#
+# Emit a command prefix that kills the AI CLI and its child processes after
+# MULLE_AI_TIMEOUT seconds (default 300). A wedged agent (e.g. one running
+# `grep -rn ... /`) must not stall a release indefinitely. GNU timeout runs
+# the command in its own process group and kills the whole group; gtimeout is
+# the coreutils name on macOS. RVAL is empty when neither is installed.
+#
+ai::config::r_timeout_prefix()
+{
+   log_entry "ai::config::r_timeout_prefix"
+
+   local timeout_seconds
+
+   timeout_seconds="${MULLE_AI_TIMEOUT:-300}"
+
+   if command -v timeout >/dev/null 2>&1
+   then
+      RVAL="timeout -k 30 ${timeout_seconds}"
+   elif command -v gtimeout >/dev/null 2>&1
+   then
+      RVAL="gtimeout -k 30 ${timeout_seconds}"
+   else
+      RVAL=""
+   fi
+}
+
+
 # ai::config::setup [default_effort]
 #
 # Sets the global AI and AI_FLAGS variables, unless they are already set

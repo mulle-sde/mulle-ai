@@ -415,7 +415,12 @@ ai_api_toc()
    prompt_file="${RVAL}"
    printf '%s\n%s' "$*" "${PROMPT}" > "${prompt_file}"
 
-   exekutor ${MULLE_AI} ${MULLE_AI_FLAGS} \
+   local timeout_prefix
+   # subshell: the helper uses RVAL, which must not leak into this function
+   timeout_prefix="$( ai::config::r_timeout_prefix; printf '%s' "${RVAL}" )"
+
+   # shellcheck disable=SC2086
+   exekutor ${timeout_prefix} ${MULLE_AI} ${MULLE_AI_FLAGS} \
                      ${r_stream_flags} \
                      "@${prompt_file}"
    local rval=$?

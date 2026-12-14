@@ -369,6 +369,11 @@ r_call_ai_for_commit_message()
    local prompt_bytes
    local argv_prompt
 
+   # This function returns via RVAL. Clear it up front: several helpers below
+   # (r_timeout_prefix, r_stream_flags) use RVAL too, and an early failure must
+   # not leak their value to the caller as a commit message.
+   RVAL=""
+
    local r_stream_flags
 
    ai::config::r_stream_flags "${MULLE_AI_PROVIDER}" "" ""
@@ -389,11 +394,26 @@ r_call_ai_for_commit_message()
       argv_prompt="${prompt}"
    fi
 
-   raw_output=$(rexekutor ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "${argv_prompt}" 2> "${stderr_file}")
+   local timeout_prefix
+   # subshell: the helper uses RVAL, which must not leak into this function
+   timeout_prefix="$( ai::config::r_timeout_prefix; printf '%s' "${RVAL}" )"
+
+   # shellcheck disable=SC2086
+   raw_output=$(rexekutor ${timeout_prefix} ${MULLE_AI} ${MULLE_AI_FLAGS} ${r_stream_flags} "${argv_prompt}" 2> "${stderr_file}")
+   local rval=$?
    if [ -n "${prompt_file}" ]
    then
       remove_file_if_present "${prompt_file}"
    fi
+
+   case "${rval}" in
+      124|137)
+         RVAL=""
+         log_error "AI commit call exceeded MULLE_AI_TIMEOUT (${MULLE_AI_TIMEOUT:-300}s) - killed"
+         return 1
+      ;;
+   esac
+
    commit_msg=$(printf "%s\n" "${raw_output}" | sed -n '/^---------/,/^---------/p' | sed '1d;$d')
 
    RVAL="${commit_msg}"
