@@ -1,8 +1,45 @@
 ### 4.5.1
 
+feature: kill AI calls that exceed `MULLE_AI_TIMEOUT`
 
-* mulle-project-all now evaluates --if condition before creating temp files
-* improved performance by skipping unnecessary work for filtered items
+* AI invocations in mulle-ai-api-toc, mulle-ai-certify, mulle-ai-commit,
+  mulle-ai-project-version and mulle-ai-untracked-files are now terminated
+  after `MULLE_AI_TIMEOUT` seconds (default 300), so a wedged agent can no
+  longer stall a release indefinitely
+* timeout kills the AI CLI together with its child processes, so runaway
+  commands such as `grep -rn ... /` die with it
+* timeout is reported distinctly: "exceeded `MULLE_AI_TIMEOUT"` for a
+  killed call and a SIGKILL-specific message when a hard kill was needed
+* mulle-ai-project-version prompts the agent to stay inside the project
+  root and to avoid machine-wide searches
+
+
+
+
+* Match any provider whose name starts with "opencode" instead of only the exact name
+* List models via the configured provider command rather than the hardcoded "opencode" binary
+
+feature: add howto bundle and refresh commands
+
+
+
+* mulle-ai-project-version now skips the version bump (and the AI run) when
+  commits since the last tag only changed documentation, the build system or
+  tests; only actual source code changes below `PROJECT_SOURCE_DIR` warrant a bump
+* mulle-ai-commit passes large prompts as a temporary @file reference instead of
+  an argv element, avoiding the E2BIG "Argument list too long" failure on big
+  staged diffs
+* Stop treating README.md as part of the changed API scope in mulle-ai-api-toc
+
+feature: add reusable prompt interface and incremental change detection
+
+* new prompt-query interface (`--print-prompt`, `--prompt`, `--prompt-id`, `--prompt-count`) lets a running agent reuse each tool's static prompt templates instead of spawning a fresh model
+* add change-scope detection (none/patch/minor/major) so api-toc and howto bundles update from a diff since the artifact was last written instead of a full repository analysis
+* `mulle-ai-howto-refresh` now refreshes only bundles whose sources changed, with `--all`/`--changed-only` to control it
+* `mulle-ai-commit` uses a compact prompt for small diffs and truncates large diffs to a configurable line limit
+* `mulle-ai-untracked-files` embeds a file catalog (sizes plus small text contents) directly in the prompt
+* `mulle-ai-project-version` lets the AI bump the version by reading README/sources/tags, and gains `--model`, `--provider` and `--select-model`
+* `mulle-ai-api-toc` and `mulle-ai-howto-bundle` gain `--scope`/`--since`, and api-toc passes the prompt via a temp file to avoid E2BIG
 
 ## 4.5.0
 
